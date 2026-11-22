@@ -136,5 +136,11 @@
       "client": "tests/client-main.ts",
       "server": "tests/server-main.ts"
     }
+  },
+  "allowScripts": {
+    "@parcel/watcher@2.5.1": true,
+    "@swc/core@1.15.24": true,
+    "fsevents@2.3.2": true,
+    "mediasoup@3.32.2": true
   }
 }

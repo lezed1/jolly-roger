@@ -14,3 +14,9 @@ _build
 # Meteor Modern-Tools build context directories
 */build-assets*
 */build-chunks*
+
+# devenv
+.devenv*
+devenv.local.nix
+.direnv
+.pre-commit-config.yaml

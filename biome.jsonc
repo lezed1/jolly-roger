@@ -6,7 +6,13 @@
     "useIgnoreFile": true
   },
   "files": {
-    "includes": ["**", "!**/node_modules", "!**/.git", "!**/.meteor"]
+    "includes": [
+      "**",
+      "!**/node_modules",
+      "!**/.git",
+      "!**/.meteor",
+      "!**/.devcontainer"
+    ]
   },
   "formatter": {
     "enabled": true,

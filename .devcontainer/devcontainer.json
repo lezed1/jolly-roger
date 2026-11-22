@@ -1,0 +1,16 @@
+{
+  "customizations": {
+    "vscode": {
+      "extensions": [
+        "mkhl.direnv"
+      ]
+    },
+    "zed": {
+      "extensions": []
+    }
+  },
+  "image": "ghcr.io/cachix/devenv/devcontainer:latest",
+  "onCreateCommand": "curl https://install.meteor.com/?release=3.6.1 | sh",
+  "overrideCommand": false,
+  "updateContentCommand": "devenv test"
+}

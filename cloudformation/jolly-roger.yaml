@@ -41,7 +41,8 @@
 # - Provide the MongoDB URL. The free account from mongodb.com (for instance)
 #   should be sufficient. You can configure a user using the "AWS IAM"
 #   authentication method, the type "IAM Role", and the ARN
-#   "arn:aws:iam::<AWS Account ID>:role/JollyRogerAppInstanceRole"; then you can
+#   "arn:aws:iam::<AWS Account ID>:role/<AppInstanceRoleName>" (by default,
+#   JollyRogerAppInstanceRole); then you can
 #   specify authMechanism=MONGODB-AWS in the URL and do not need to provide a
 #   username/password. You will need to configure the user with the "Atlas
 #   admin" built-in role, and to enable connections from 0.0.0.0/0 (all IPs)
@@ -92,6 +93,12 @@ Parameters:
     Description: The user-facing name of the app
     Type: String
     Default: Jolly Roger
+  AppInstanceRoleName:
+    Description: >-
+      Name of the IAM role assumed by app instances. If using MONGODB-AWS
+      authentication, the MongoDB Atlas user must reference this role's ARN.
+    Type: String
+    Default: JollyRogerAppInstanceRole
   AppUrl:
     Description: The domain name of application
     Type: String
@@ -429,7 +436,7 @@ Resources:
   AppInstanceRole:
     Type: AWS::IAM::Role
     Properties:
-      RoleName: "JollyRogerAppInstanceRole"
+      RoleName: !Ref AppInstanceRoleName
       AssumeRolePolicyDocument:
         Version: "2012-10-17"
         Statement:

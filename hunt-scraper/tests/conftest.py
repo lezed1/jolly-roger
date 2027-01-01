@@ -49,7 +49,13 @@ def jr():
 def make_engine(site, jr, tmp_path):
     def make(**kwargs):
         options = {"state_path": tmp_path / "state.json", **kwargs}
-        return Engine(SavedPagesClient(ROOT, site.path), jr, **options)
+        defaults = {"url": ROOT, "saved_pages": "yes"}
+        return Engine(
+            lambda _: SavedPagesClient(ROOT, site.path),
+            jr,
+            defaults=defaults,
+            **options,
+        )
 
     return make
 

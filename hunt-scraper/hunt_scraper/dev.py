@@ -7,7 +7,6 @@ makes an admin, a hunt and an API key in it.
 import asyncio
 import hashlib
 import json
-import os
 import sys
 import time
 from pathlib import Path
@@ -86,8 +85,11 @@ async def api_status(session, url: str, key: str | None = None):
         return None
 
 
-async def set_up(session, url: str, saved: dict) -> dict:
-    """Returns an API key and hunt to test with, making them if we need to."""
+async def set_up(session, url: str, saved: dict, hunt_site: str) -> dict:
+    """Returns an API key and hunt to test with, making them if we need to.
+
+    Only end_to_end.py uses the key. The scraper gets its own from Jolly Roger.
+    """
     if saved:
         hunts = await api_status(session, url, saved["api_key"]) or []
         if saved["hunt_id"] in hunts:
@@ -123,12 +125,19 @@ async def set_up(session, url: str, saved: dict) -> dict:
         hunt_id = await call(
             ws,
             "Hunts.methods.create",
-            {"name": "Scraper test", "mailingLists": [], "hasGuessQueue": False},
+            {
+                "name": "Scraper test",
+                "mailingLists": [],
+                "hasGuessQueue": False,
+                "homepageUrl": hunt_site,
+            },
         )
         return {"api_key": await new_api_key(ws), "hunt_id": hunt_id}
 
 
 async def prepare(url: str) -> dict:
+    env = server.read_env(Path(".env"))
+    hunt_site = server.defaults_from(env)["url"] or "https://mitmysteryfrhuntier.com"
     async with aiohttp.ClientSession() as session:
         if await api_status(session, url) is None:
             print(f"Waiting for Jolly Roger at {url}...", flush=True)
@@ -138,7 +147,7 @@ async def prepare(url: str) -> dict:
                 raise SetupError(f"There's no Jolly Roger at {url}.")
             await asyncio.sleep(2)
         saved = json.loads(SETTINGS.read_text("utf-8")) if SETTINGS.exists() else {}
-        settings = await set_up(session, url, saved)
+        settings = await set_up(session, url, saved, hunt_site)
     SETTINGS.parent.mkdir(exist_ok=True)
     SETTINGS.write_text(json.dumps(settings), encoding="utf-8")
     return settings
@@ -149,11 +158,6 @@ def main():
         settings = asyncio.run(prepare(JOLLY_ROGER))
     except SetupError as error:
         sys.exit(f"\n{error}")
-    os.environ.update(
-        JR_URL=JOLLY_ROGER,
-        JR_API_KEY=settings["api_key"],
-        JR_HUNT_ID=settings["hunt_id"],
-    )
     print(
         f"\nReady! Open {JOLLY_ROGER}/hunts/{settings['hunt_id']}/puzzles"
         f"\nSign in as {EMAIL} with the password {PASSWORD}, then click Scraper.\n",

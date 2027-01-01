@@ -25,9 +25,9 @@
 #
 #   - Watchtower, which periodically pulls image updates
 #
-#   - The hunt scraper, which adds puzzles from the hunt site. It gets its
-#     settings from the SSM parameter "hunt-scraper" (see
-#     hunt-scraper/README.md), and does nothing without it.
+#   - The hunt scraper, which adds puzzles from the hunt site. People open it
+#     from Jolly Roger, which tells it what it needs (see
+#     hunt-scraper/README.md).
 #
 # - A Network Load Balancer (NLB) in front of the ASG, forwarding ports 80 and
 #   443 to ports 80 and 443 on application servers. NLB is responsible for
@@ -1002,7 +1002,7 @@ Resources:
                 - docker run --name watchtower -d --restart=unless-stopped -v /var/run/docker.sock:/var/run/docker.sock nickfedor/watchtower --interval 30 --cleanup
                 - docker run --name haproxy -d --restart=unless-stopped --user root --network=host -v /var/run/haproxy:/var/run/haproxy -v /etc/haproxy:/usr/local/etc/haproxy:ro haproxy
                 # See hunt-scraper/README.md. Never worth failing the launch over.
-                - docker run --name hunt-scraper -d --restart=unless-stopped --network=host -v /var/lib/hunt-scraper:/data -e AWS_DEFAULT_REGION=$AWS_DEFAULT_REGION -e SETTINGS_SSM_PARAMETER=hunt-scraper ghcr.io/lezed1/jolly-roger-scraper || true
+                - docker run --name hunt-scraper -d --restart=unless-stopped --network=host -v /var/lib/hunt-scraper:/data ghcr.io/lezed1/jolly-roger-scraper || true
 
                 ${SingleInstanceEipAssociation}
             - GrafanaAlloyDockerConfig: !If

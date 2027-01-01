@@ -173,7 +173,8 @@
       .puzzle .about {
         grid-column: 2 / -1;
       }
-      input[type="text"] {
+      input[type="text"],
+      input[type="password"] {
         font: inherit;
         width: 100%;
         padding: 4px 8px;
@@ -206,6 +207,26 @@
       details {
         border-top: 1px solid var(--line);
         padding: 8px 14px;
+      }
+      #settings {
+        margin-top: 16px;
+        padding: 10px 14px;
+      }
+      #settings form {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+        gap: 12px;
+        margin: 12px 0 4px;
+      }
+      #settings label {
+        font-size: 13px;
+      }
+      #settings .check,
+      #settings form .row {
+        grid-column: 1 / -1;
+      }
+      #settings .check input {
+        vertical-align: -3px;
       }
       summary {
         cursor: pointer;
@@ -259,6 +280,34 @@
     </div>
     <main>
       <div id="message" class="notice bad" role="alert" hidden></div>
+      <details id="settings" class="panel">
+        <summary>Hunt site login</summary>
+        <form>
+          <label
+            >Address
+            <input name="url" type="text" autocomplete="off" required
+          /></label>
+          <label
+            >Team name
+            <input name="username" type="text" autocomplete="off"
+          /></label>
+          <label
+            >Password
+            <input name="password" type="password" autocomplete="off"
+          /></label>
+          <label class="check"
+            ><input name="post_hunt_mode" type="checkbox" /> Join post-hunt mode
+            (FrHUNTier only)</label
+          >
+          <div class="row">
+            <span class="muted small"
+              >Saved on the server for everyone who uses this page.</span
+            >
+            <span class="spacer"></span>
+            <button type="submit" class="primary">Save</button>
+          </div>
+        </form>
+      </details>
       <div id="paused" class="notice" hidden></div>
       <div id="error" class="notice bad" hidden></div>
       <div id="issues" class="notice" hidden></div>
@@ -388,7 +437,9 @@
         $("mode").className = `pill ${live ? "live" : ""}`;
         document.title = `${live ? "Live" : plan?.new_count ? `(${plan.new_count}) Planning` : "Planning"} · Hunt scraper`;
         $("where").replaceChildren(
-          link(state.site, new URL(state.site).host),
+          state.settings.url
+            ? link(state.settings.url, new URL(state.settings.url).host)
+            : "no hunt site yet",
           " → ",
           state.jolly_roger
             ? link(
@@ -401,7 +452,9 @@
         $("summary").textContent = activity
           ? `${activity}…`
           : error
-            ? "Couldn't read the puzzles"
+            ? state.settings.needed
+              ? "Needs your team's login"
+              : "Couldn't read the puzzles"
             : !plan
               ? "Not checked yet"
               : plan.new_count
@@ -433,6 +486,35 @@
           plan_id: state.plan.id,
         });
 
+      const settingsForm = $("settings").querySelector("form");
+      let filled = "";
+      function drawSettings() {
+        const { url, username, has_password, post_hunt_mode, needed } =
+          state.settings;
+        const next = JSON.stringify(state.settings);
+        // Leave what someone is typing alone until the saved values change
+        if (next === filled) return;
+        filled = next;
+        const fields = settingsForm.elements;
+        fields.url.value = url;
+        fields.username.value = username;
+        fields.password.value = "";
+        fields.password.placeholder = has_password ? "Saved" : "";
+        fields.post_hunt_mode.checked = post_hunt_mode;
+        $("settings").open = needed;
+      }
+      settingsForm.onsubmit = (e) => {
+        e.preventDefault();
+        const fields = settingsForm.elements;
+        post("settings", {
+          url: fields.url.value,
+          username: fields.username.value,
+          password: fields.password.value,
+          post_hunt_mode: fields.post_hunt_mode.checked,
+        });
+        fields.password.value = "";
+      };
+
       function list(box, title, items) {
         show(box, items.length > 0);
         box.replaceChildren(
@@ -448,6 +530,7 @@
       function draw(force = false) {
         if (!state) return;
         drawBar();
+        drawSettings();
         // Redrawing would throw away what someone is typing
         const typing = document.activeElement?.matches('input[type="text"]');
         const { activity, checked_at, ...rest } = state;
@@ -461,7 +544,7 @@
           "Live mode paused, and nothing was added. Review these, then go live again:",
           state.pause_reasons,
         );
-        show($("error"), Boolean(state.error));
+        show($("error"), Boolean(state.error) && !state.settings.needed);
         $("error").replaceChildren(
           h("strong", {}, "The last check failed"),
           h("pre", {}, state.error ?? ""),

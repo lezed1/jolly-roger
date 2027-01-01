@@ -13,7 +13,9 @@ import logging
 import os
 import time
 import traceback
+from collections.abc import Callable
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import aiohttp
 
@@ -47,21 +49,26 @@ def empty_state() -> dict:
         "accepted": [],  # keys of issues that someone has accepted
         "known": {},  # key -> title, for every puzzle we've seen on the site
         "batches": [],  # oldest first
+        "settings": {},  # what someone entered: url, username and so on
     }
 
 
 class Engine:
     def __init__(
         self,
-        client: BaseClient,
+        make_client: Callable[[dict], BaseClient],
         jolly_roger,
         *,
+        defaults: dict | None = None,
         state_path: Path | None,
         poll_seconds: float = 60,
         max_new: int = 5,
         parser_module=parser,
     ):
-        self.client = client
+        self._make_client = make_client
+        self._defaults = defaults or {}
+        self._hunt_site = None  # what Jolly Roger says it is
+        self._client: BaseClient | None = None
         self.jr = jolly_roger
         self.state_path = state_path
         self.poll_seconds = poll_seconds
@@ -79,6 +86,7 @@ class Engine:
         self.activity: str | None = None
         self.failed_checks = 0
         self._hunt: Hunt | None = None
+        self._root = ""
         self._jr_puzzles: list[dict] = []
         self._lock = asyncio.Lock()
         self._stop = False  # set to interrupt a batch that's being added
@@ -94,6 +102,8 @@ class Engine:
             return
         self.state_path.parent.mkdir(parents=True, exist_ok=True)
         temporary = self.state_path.with_suffix(".tmp")
+        # Only for us, since the hunt site's password is in it
+        temporary.touch(mode=0o600)
         with temporary.open("w", encoding="utf-8") as file:
             json.dump(self.state, file, indent=1)
             file.flush()
@@ -110,7 +120,13 @@ class Engine:
             "activity": self.activity,
             "poll_seconds": self.poll_seconds,
             "max_new": self.max_new,
-            "site": self.client.root,
+            "settings": {
+                "url": self.settings["url"],
+                "username": self.settings["username"],
+                "has_password": bool(self.settings["password"]),
+                "post_hunt_mode": self.settings["post_hunt_mode"],
+                "needed": not self.settings["ready"],
+            },
             "jolly_roger": self.jr.url,
             "hunt_id": self.jr.hunt_id,
             "batches": [
@@ -124,6 +140,79 @@ class Engine:
                 for batch in reversed(self.state["batches"])
             ],
         }
+
+    # Settings
+
+    @property
+    def settings(self) -> dict:
+        saved = self.state["settings"]
+        url = saved.get("url") or self._hunt_site or self._defaults.get("url") or ""
+        # A login only goes to the site that it was entered for
+        host = urlsplit(url).netloc
+        login = {}
+        for source in (saved, self._defaults):
+            if source.get("password") and host == source.get("login_host"):
+                login = source
+                break
+        saved_pages = self._defaults.get("saved_pages")
+        return {
+            "url": url,
+            "username": login.get("username", ""),
+            "password": login.get("password", ""),
+            "post_hunt_mode": saved.get(
+                "post_hunt_mode", self._defaults.get("post_hunt_mode", False)
+            ),
+            "saved_pages": saved_pages,
+            "ready": bool(url and (login or saved_pages)),
+        }
+
+    def connect(self, *, url: str, api_key: str, hunt_site: str | None) -> None:
+        """Takes what Jolly Roger tells us each time that it passes on a request."""
+        self.jr.url = url.rstrip("/")
+        self.jr.api_key = api_key
+        before = self.settings["url"]
+        self._hunt_site = hunt_site
+        if self.settings["url"] != before and self._client is not None:
+            self._forget_client()
+            if self.mode == LIVE:
+                self._pause(["The hunt's homepage in Jolly Roger has changed."])
+
+    async def set_settings(self, changes: dict) -> None:
+        url = changes["url"].strip()
+        if url and "://" not in url:
+            url = f"https://{url}"
+        parts = urlsplit(url)
+        if parts.scheme not in ("http", "https") or not parts.netloc:
+            raise UserError("That isn't the address of a website.")
+        self._stop = True
+        self.mode = PLANNING
+        async with self._lock:
+            self.pause_reasons = []
+            current = self.settings
+            saved = self.state["settings"]
+            password = changes.get("password")
+            if not password and urlsplit(current["url"]).netloc == parts.netloc:
+                password = current["password"]
+            saved.update(
+                # Keep following Jolly Roger unless this is something else
+                url=None if url == self._hunt_site else url,
+                username=changes["username"].strip(),
+                password=password,
+                login_host=parts.netloc,
+                post_hunt_mode=bool(changes.get("post_hunt_mode")),
+            )
+            self._save()
+            self._forget_client()
+            await self._check()
+
+    def _forget_client(self) -> None:
+        old, self._client = self._client, None
+        if old is not None:
+            task = asyncio.ensure_future(old.close())
+            task.add_done_callback(lambda t: t.exception())
+        self._hunt = None
+        self.plan = None
+        self.checked_at = None  # so that we check again soon
 
     # Reading the site
 
@@ -145,12 +234,20 @@ class Engine:
                 code = compile(file.read_text(encoding="utf-8"), file, "exec")
                 exec(code, self.parser.__dict__)  # noqa: S102
                 self._parser_changed = False
-            self.client.site = self.parser
-            hunt = await self.parser.parse(self.client)
+            settings = self.settings
+            if not settings["ready"]:
+                raise AuthError("Enter your team's login for the hunt site.")
+            if self._client is None:
+                self._client = self._make_client(settings)
+            client = self._client
+            client.site = self.parser
+            hunt = await self.parser.parse(client)
             if not hunt.puzzles and not hunt.rounds:
                 raise ParseError("The parser found no rounds and no puzzles.")
             self._jr_puzzles = await self.jr.list_puzzles()
-            self._hunt = hunt
+            if self._client is not client:
+                raise ParseError("The hunt site's address just changed.")
+            self._hunt, self._root = hunt, client.root
             self._settle_pending()
             self._replan()
             self.error = None
@@ -173,7 +270,7 @@ class Engine:
 
     def _replan(self) -> None:
         self.plan = planner.build_plan(
-            self._hunt, self._jr_puzzles, self.state, self.client.root
+            self._hunt, self._jr_puzzles, self.state, self._root
         )
 
     def _settle_pending(self) -> None:
@@ -432,7 +529,7 @@ class Engine:
                     if self.mode == LIVE:
                         self._pause(["parser.py changed, so check its results."])
                     await self.refresh()
-                elif (
+                elif self.checked_at is None or (
                     self.mode == LIVE
                     and time.time() - (self.checked_at or 0) >= self.poll_seconds
                 ):
@@ -442,5 +539,6 @@ class Engine:
                 self._pause(["Something went wrong. See the terminal for details."])
 
     async def close(self) -> None:
-        await self.client.close()
+        if self._client is not None:
+            await self._client.close()
         await self.jr.close()

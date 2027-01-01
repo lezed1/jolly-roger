@@ -15,7 +15,7 @@ class JollyRoger:
     def __init__(self, url: str, api_key: str, hunt_id: str):
         self.url = url.rstrip("/")
         self.hunt_id = hunt_id
-        self._api_key = api_key
+        self.api_key = api_key
         self._session: aiohttp.ClientSession | None = None
 
     def puzzle_url(self, puzzle_id: str) -> str | None:
@@ -24,19 +24,22 @@ class JollyRoger:
     async def _call(self, method: str, path: str, body=None):
         if self._session is None:
             self._session = aiohttp.ClientSession(
-                headers={"Authorization": f"Bearer {self._api_key}"},
                 # Making a puzzle also makes its Google Sheet, which can be slow
                 timeout=aiohttp.ClientTimeout(total=90),
             )
         try:
             async with self._session.request(
-                method, f"{self.url}/api/hunts/{self.hunt_id}/puzzles{path}", json=body
+                method,
+                f"{self.url}/api/hunts/{self.hunt_id}/puzzles{path}",
+                json=body,
+                headers={"Authorization": f"Bearer {self.api_key}"},
             ) as resp:
                 if resp.status != 200:
                     hint = {
-                        401: " (is the API key's user an operator of this hunt?)",
-                        403: " (check JR_API_KEY, and that its user is in the hunt)",
-                        404: " (check JR_HUNT_ID, and that it runs this branch)",
+                        401: " (is the last person who used this page still an "
+                        "operator of this hunt?)",
+                        403: " (is the last person who used this page still in "
+                        "this hunt? If so, reload the page)",
                     }.get(resp.status, "")
                     raise JollyRogerError(
                         f"Jolly Roger answered {resp.status} {resp.reason}{hint}",

@@ -1,13 +1,14 @@
-"""Serves the page, and runs the engine behind it."""
+"""Serves the page, and runs an engine behind it for each hunt."""
 
 import argparse
 import asyncio
 import logging
 import os
+import re
 import sys
 import webbrowser
 from pathlib import Path
-from urllib.parse import unquote
+from urllib.parse import unquote, urlsplit
 
 from aiohttp import web
 
@@ -16,7 +17,75 @@ from .engine import Engine, UserError
 from .jolly_roger import JollyRoger, PreviewJollyRoger
 
 HERE = Path(__file__).parent
-ENGINE = web.AppKey("engine", Engine)
+STATE = Path("state")
+
+
+def make_client(settings: dict):
+    if settings["saved_pages"]:
+        return SavedPagesClient(settings["url"], settings["saved_pages"])
+    return SiteClient(
+        settings["url"],
+        settings["username"],
+        settings["password"],
+        post_hunt_mode=settings["post_hunt_mode"],
+    )
+
+
+class Scrapers:
+    """An engine for each hunt, started when someone first opens its page.
+
+    There's no need to start them sooner, since they'd be in planning mode.
+    """
+
+    def __init__(self, defaults: dict, *, state: Path = STATE, **options):
+        self.defaults = defaults
+        self.state = state
+        self.options = options
+        self.engines: dict[str, Engine] = {}
+        self._tasks = []
+
+    def get(self, request: web.Request) -> Engine:
+        """Jolly Roger adds these headers, having checked who is asking.
+
+        Without them, someone opened the page directly. They get a preview, which
+        has no way to change Jolly Roger.
+        """
+        hunt_id = request.headers.get("X-Jolly-Roger-Hunt")
+        if hunt_id is None:
+            return self._engine("preview", PreviewJollyRoger, None)
+        if not re.fullmatch(r"[A-Za-z0-9]+", hunt_id):
+            raise web.HTTPBadRequest(text="Bad hunt id")
+        url = request.headers["X-Jolly-Roger-Url"]
+        api_key = request.headers["X-Jolly-Roger-Api-Key"]
+        engine = self._engine(
+            f"hunt:{hunt_id}",
+            lambda: JollyRoger(url, api_key, hunt_id),
+            self.state / f"{hunt_id}.json",
+        )
+        hunt_site = request.headers.get("X-Jolly-Roger-Hunt-Site") or None
+        engine.connect(url=url, api_key=api_key, hunt_site=hunt_site)
+        return engine
+
+    def _engine(self, name, make_jolly_roger, state_path) -> Engine:
+        if name not in self.engines:
+            engine = self.engines[name] = Engine(
+                make_client,
+                make_jolly_roger(),
+                defaults=self.defaults,
+                state_path=state_path,
+                **self.options,
+            )
+            self._tasks.append(asyncio.create_task(engine.run()))
+        return self.engines[name]
+
+    async def close(self) -> None:
+        for task in self._tasks:
+            task.cancel()
+        for engine in self.engines.values():
+            await engine.close()
+
+
+SCRAPERS = web.AppKey("scrapers", Scrapers)
 HOSTS = web.AppKey("hosts", set)
 
 
@@ -27,12 +96,6 @@ async def guard(request: web.Request, handler):
         raise web.HTTPForbidden(text="Unknown host. See --allow-host.")
     if request.method != "GET" and "X-Hunt-Scraper" not in request.headers:
         raise web.HTTPForbidden(text="Missing header")
-    # Jolly Roger adds this when it passes on a request, having checked that the
-    # person can add and delete puzzles in this hunt
-    hunt = request.headers.get("X-Jolly-Roger-Hunt")
-    ours = request.app[ENGINE].jr.hunt_id
-    if hunt is not None and ours not in (hunt, PreviewJollyRoger.hunt_id):
-        raise web.HTTPForbidden(text="This scraper is set up for another hunt.")
     return await handler(request)
 
 
@@ -48,7 +111,7 @@ async def index(request):
 
 
 async def get_state(request):
-    return web.json_response(request.app[ENGINE].snapshot())
+    return web.json_response(request.app[SCRAPERS].get(request).snapshot())
 
 
 def who(request) -> str | None:
@@ -58,7 +121,7 @@ def who(request) -> str | None:
 
 def action(run):
     async def handler(request):
-        engine = request.app[ENGINE]
+        engine = request.app[SCRAPERS].get(request)
         body = await request.json()
         result = None
         try:
@@ -71,68 +134,55 @@ def action(run):
     return handler
 
 
-def make_app(engine: Engine, hosts=()) -> web.Application:
+ACTIONS = {
+    "refresh": lambda e, _: e.refresh(),
+    "accept": lambda e, b: e.accept(b["plan_id"], b["by"]),
+    "live": lambda e, b: e.go_live(b["plan_id"]),
+    "pause": lambda e, _: e.pause(),
+    "undo": lambda e, b: e.undo(b["batch_ids"], b["by"]),
+    "round": lambda e, b: e.set_round_tag(b["slug"], b["tag"]),
+    "puzzle": lambda e, b: e.set_puzzle(b["key"], b["changes"]),
+    "settings": lambda e, b: e.set_settings(b),
+}
+
+
+def make_app(scrapers: Scrapers, hosts=()) -> web.Application:
     app = web.Application(middlewares=[guard])
-    app[ENGINE] = engine
+    app[SCRAPERS] = scrapers
     app[HOSTS] = {"localhost", "127.0.0.1", *hosts}
-    app.add_routes(
-        [
-            web.get("/", index),
-            web.get("/api/state", get_state),
-            web.post("/api/refresh", action(lambda e, _: e.refresh())),
-            web.post(
-                "/api/accept", action(lambda e, b: e.accept(b["plan_id"], b["by"]))
-            ),
-            web.post("/api/live", action(lambda e, b: e.go_live(b["plan_id"]))),
-            web.post("/api/pause", action(lambda e, _: e.pause())),
-            web.post("/api/undo", action(lambda e, b: e.undo(b["batch_ids"], b["by"]))),
-            web.post(
-                "/api/round", action(lambda e, b: e.set_round_tag(b["slug"], b["tag"]))
-            ),
-            web.post(
-                "/api/puzzle", action(lambda e, b: e.set_puzzle(b["key"], b["changes"]))
-            ),
-        ]
-    )
+    app.add_routes([web.get("/", index), web.get("/api/state", get_state)])
+    for name, run in ACTIONS.items():
+        app.router.add_post(f"/api/{name}", action(run))
 
-    async def background(app):
-        task = asyncio.create_task(engine.run())
-        yield
-        task.cancel()
-        await engine.close()
+    async def close(_):
+        await scrapers.close()
 
-    app.cleanup_ctx.append(background)
+    app.on_cleanup.append(close)
     return app
 
 
-def parse_env(text: str) -> dict:
-    values = {}
-    for line in text.splitlines():
-        name, equals, value = line.strip().partition("=")
-        if equals and not name.startswith("#"):
-            values[name.strip()] = value.strip().strip("\"'")
-    return values
-
-
-def read_ssm_parameter(name: str) -> str:
-    """On AWS, all of .env is in one encrypted Systems Manager parameter."""
-    import boto3
-
-    ssm = boto3.client("ssm")
-    try:
-        response = ssm.get_parameter(Name=name, WithDecryption=True)
-    except ssm.exceptions.ParameterNotFound:
-        print(f"There's no SSM parameter called {name}, so this is a preview.")
-        return ""
-    return response["Parameter"]["Value"]
-
-
 def read_env(path: Path) -> dict:
-    """Settings from .env and SSM, which real environment variables override."""
-    values = parse_env(path.read_text(encoding="utf-8")) if path.exists() else {}
-    if parameter := os.environ.get("SETTINGS_SSM_PARAMETER"):
-        values.update(parse_env(read_ssm_parameter(parameter)))
+    """Settings from .env, which real environment variables override."""
+    values = {}
+    if path.exists():
+        for line in path.read_text(encoding="utf-8").splitlines():
+            name, equals, value = line.strip().partition("=")
+            if equals and not name.startswith("#"):
+                values[name.strip()] = value.strip().strip("\"'")
     return {**values, **os.environ}
+
+
+def defaults_from(env: dict) -> dict:
+    saved_pages = env.get("HUNT_SAVED_PAGES")
+    url = env.get("HUNT_URL") or ("https://hunt.example.com" if saved_pages else "")
+    return {
+        "url": url,
+        "login_host": urlsplit(url).netloc,
+        "username": env.get("HUNT_USERNAME") or "",
+        "password": env.get("HUNT_PASSWORD") or "",
+        "post_hunt_mode": env.get("HUNT_POST_HUNT_MODE", "").lower() == "true",
+        "saved_pages": saved_pages,
+    }
 
 
 def main(*, announce=True):
@@ -143,18 +193,7 @@ def main(*, announce=True):
         "--allow-host",
         action="append",
         default=[],
-        help="another name that people open this page by. There is no login, so "
-        "anyone who can open the page can use it",
-    )
-    args.add_argument(
-        "--saved-pages",
-        metavar="DIR",
-        help="read saved pages instead of the hunt site, such as tests/fixtures/all",
-    )
-    args.add_argument(
-        "--preview",
-        action="store_true",
-        help="use a pretend Jolly Roger even if .env has a real one",
+        help="another name that people open this page by",
     )
     args.add_argument("--open", action="store_true", help="open the page in a browser")
     args = args.parse_args()
@@ -165,40 +204,21 @@ def main(*, announce=True):
     logging.getLogger("aiohttp.access").setLevel(logging.WARNING)
 
     env = read_env(Path(".env"))
-    root = env.get("HUNT_URL") or "https://mitmysteryfrhuntier.com"
-    saved_pages = args.saved_pages or env.get("HUNT_SAVED_PAGES")
-    if saved_pages:
-        client = SavedPagesClient(root, saved_pages)
-    else:
-        client = SiteClient(
-            root,
-            env.get("HUNT_USERNAME"),
-            env.get("HUNT_PASSWORD"),
-            post_hunt_mode=env.get("HUNT_POST_HUNT_MODE", "").lower() == "true",
-        )
-
-    settings = [env.get(k) for k in ("JR_URL", "JR_API_KEY", "JR_HUNT_ID")]
-    if args.preview or not any(settings):
-        jolly_roger, state_path = PreviewJollyRoger(), None
-    elif all(settings):
-        jolly_roger = JollyRoger(*settings)
-        state_path = Path("state") / f"{jolly_roger.hunt_id}.json"
-    else:
-        raise SystemExit("Set all of JR_URL, JR_API_KEY and JR_HUNT_ID, or none.")
-
-    engine = Engine(
-        client,
-        jolly_roger,
-        state_path=state_path,
+    scrapers = Scrapers(
+        defaults_from(env),
         poll_seconds=max(10, float(env.get("POLL_SECONDS") or 60)),
         max_new=int(env.get("MAX_NEW_PUZZLES") or 5),
     )
     url = f"http://localhost:{args.port}"
-    app = make_app(engine, args.allow_host)
+    app = make_app(scrapers, args.allow_host)
 
     async def ready(_):
         if announce:
-            print(f"Open {url} (press Ctrl+C here to stop)", flush=True)
+            print(
+                f"Open this from Jolly Roger, or {url} for a preview "
+                "(press Ctrl+C here to stop)",
+                flush=True,
+            )
         if args.open:
             asyncio.get_running_loop().call_later(1, webbrowser.open, url)
 

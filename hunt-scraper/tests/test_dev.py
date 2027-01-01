@@ -83,24 +83,26 @@ async def jolly_roger():
 
 async def test_sets_up_once(jolly_roger):
     async with aiohttp.ClientSession() as session:
-        made = await dev.set_up(session, jolly_roger.url, {})
+        made = await dev.set_up(session, jolly_roger.url, {}, "https://x.com")
         assert made == {"api_key": "key", "hunt_id": "hunt1"}
         before = len(jolly_roger.calls)
-        assert await dev.set_up(session, jolly_roger.url, made) == made
+        assert await dev.set_up(session, jolly_roger.url, made, "https://x.com") == made
         assert len(jolly_roger.calls) == before
 
 
 async def test_sets_up_again_after_a_reset(jolly_roger):
     async with aiohttp.ClientSession() as session:
         old = {"api_key": "old", "hunt_id": "gone"}
-        made = await dev.set_up(session, jolly_roger.url, old)
+        made = await dev.set_up(session, jolly_roger.url, old, "https://x.com")
         assert made["hunt_id"] == "hunt1"
         jolly_roger.hunts.clear()  # only the hunt is gone, not the user
-        assert (await dev.set_up(session, jolly_roger.url, made))["hunt_id"] == "hunt1"
+        assert (await dev.set_up(session, jolly_roger.url, made, "https://x.com"))[
+            "hunt_id"
+        ] == "hunt1"
 
 
 async def test_explains_when_the_database_is_someone_elses(jolly_roger):
     jolly_roger.users["someone@example.com"] = "x"
     async with aiohttp.ClientSession() as session:
         with pytest.raises(dev.SetupError, match="down --volumes"):
-            await dev.set_up(session, jolly_roger.url, {})
+            await dev.set_up(session, jolly_roger.url, {}, "https://x.com")

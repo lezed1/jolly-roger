@@ -2,6 +2,7 @@ import http from "node:http";
 import { Accounts } from "meteor/accounts-base";
 import { Meteor } from "meteor/meteor";
 import { assert } from "chai";
+import APIKeys from "../../imports/lib/models/APIKeys";
 import Hunts from "../../imports/lib/models/Hunts";
 import MeteorUsers from "../../imports/lib/models/MeteorUsers";
 import resetDatabase from "../lib/resetDatabase";
@@ -62,6 +63,7 @@ describe("scraper", function () {
     });
     huntId = await Hunts.insertAsync({
       name: "Scraper test hunt",
+      homepageUrl: "https://example.com/hunt",
       hasGuessQueue: true,
       createdBy: userId,
     });
@@ -108,6 +110,7 @@ describe("scraper", function () {
         "Content-Type": "application/json",
         "X-Hunt-Scraper": "1",
         "X-Jolly-Roger-User": "someone-else",
+        "X-Jolly-Roger-Hunt-Site": "https://elsewhere.example.com",
       },
       body: '{"batch_ids":[]}',
     });
@@ -125,6 +128,25 @@ describe("scraper", function () {
     );
     assert.notProperty(received.headers, "cookie");
     assert.notInclude(JSON.stringify(received), token);
+  });
+
+  it("tells the scraper how to use Jolly Roger, with one API key", async function () {
+    await startScraper();
+    const headers = { Cookie: await logInForCookie() };
+    const responses = await Promise.all(
+      [1, 2, 3].map(() => request(`${huntId}/`, { headers })),
+    );
+    const keys = await APIKeys.find({ user: userId }).fetchAsync();
+    assert.lengthOf(keys, 1);
+    for (const response of responses) {
+      const received = (await response.json()).headers;
+      assert.equal(received["x-jolly-roger-url"], Meteor.absoluteUrl());
+      assert.equal(received["x-jolly-roger-api-key"], keys[0]!.key);
+      assert.equal(
+        received["x-jolly-roger-hunt-site"],
+        "https://example.com/hunt",
+      );
+    }
   });
 
   it("adds the trailing slash that relative links need", async function () {

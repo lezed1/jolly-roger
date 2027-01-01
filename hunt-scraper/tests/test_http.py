@@ -157,64 +157,169 @@ async def test_jolly_roger_client():
     ]
 
 
-async def test_page_buttons(make_engine, jr):
-    engine = make_engine()
-    async with TestClient(TestServer(make_app(engine))) as page:
-        assert (await page.get("/")).status == 200
-        # Another website can't add this header without our permission
-        assert (await page.post("/api/refresh", json={})).status == 403
-        assert (
-            await page.get("/api/state", headers={"Host": "evil.example"})
-        ).status == 403
+@pytest.fixture
+async def jolly_roger():
+    """Stands in for Jolly Roger's API, and for its proxy's headers."""
+    puzzles, keys = {}, []
 
-        ours = {"X-Hunt-Scraper": "1"}
-        state = await (await page.post("/api/refresh", json={}, headers=ours)).json()
-        accept = {"plan_id": state["plan"]["id"]}
-        state = await (await page.post("/api/accept", json=accept, headers=ours)).json()
-        assert len(jr.puzzles) == 7
-        stale = await page.post("/api/accept", json=accept, headers=ours)
-        assert stale.status == 409
-        undo = {"batch_ids": [state["batches"][0]["id"]]}
-        state = await (await page.post("/api/undo", json=undo, headers=ours)).json()
-        assert state["result"]["deleted"] == 7
-        assert jr.puzzles == {}
+    async def handler(request):
+        keys.append(request.headers["Authorization"])
+        if request.method == "GET":
+            return web.json_response({"puzzles": list(puzzles.values())})
+        if request.method == "POST":
+            body = await request.json()
+            new = f"p{len(keys)}"
+            fields = ("title", "url", "tags")
+            puzzles[new] = {"_id": new, "answers": []} | {k: body[k] for k in fields}
+            return web.json_response({"id": new})
+        puzzles.pop(request.match_info["id"])
+        return web.json_response({})
 
+    app = web.Application()
+    app.router.add_route("*", "/api/hunts/hunt1/puzzles", handler)
+    app.router.add_route("*", "/api/hunts/hunt1/puzzles/{id}", handler)
+    async with TestServer(app) as server_:
+        server_.puzzles, server_.keys = puzzles, keys
 
-async def test_requests_through_jolly_roger(make_engine, jr, monkeypatch):
-    monkeypatch.setattr(jr, "hunt_id", "hunt1")
-    engine = make_engine()
-    async with TestClient(TestServer(make_app(engine))) as page:
-        other = {"X-Jolly-Roger-Hunt": "hunt2"}
-        assert (await page.get("/", headers=other)).status == 403
-        ours = {
-            "X-Hunt-Scraper": "1",
-            "X-Jolly-Roger-Hunt": "hunt1",
-            "X-Jolly-Roger-User": "Zo%C3%AB",
-        }
-        assert (await page.get("/", headers=ours)).status == 200
-        state = await (await page.post("/api/refresh", json={}, headers=ours)).json()
-        accept = {"plan_id": state["plan"]["id"]}
-        state = await (await page.post("/api/accept", json=accept, headers=ours)).json()
-        assert state["batches"][0]["by"] == "Zoë"
-        undo = {"batch_ids": [state["batches"][0]["id"]]}
-        state = await (await page.post("/api/undo", json=undo, headers=ours)).json()
-        assert {i["undone_by"] for i in state["batches"][0]["items"]} == {"Zoë"}
+        def headers(hunt="hunt1", key="key1", **extra):
+            return {
+                "X-Hunt-Scraper": "1",
+                "X-Jolly-Roger-Url": str(server_.make_url("/")),
+                "X-Jolly-Roger-Api-Key": key,
+                "X-Jolly-Roger-Hunt": hunt,
+                "X-Jolly-Roger-User": "Zo%C3%AB",
+                **extra,
+            }
+
+        server_.headers_for = headers
+        yield server_
 
 
-def test_settings_come_from_every_source(tmp_path, monkeypatch):
-    env = tmp_path / ".env"
-    env.write_text("# A comment\nHUNT_URL=https://a.com\nJR_URL='https://jr'\n")
-    for name in ("HUNT_URL", "JR_URL", "HUNT_PASSWORD", "POLL_SECONDS"):
-        monkeypatch.delenv(name, raising=False)
-    monkeypatch.setenv("SETTINGS_SSM_PARAMETER", "hunt-scraper")
-    monkeypatch.setenv("POLL_SECONDS", "30")
-    monkeypatch.setattr(
-        server,
-        "read_ssm_parameter",
-        lambda name: "HUNT_URL=https://b.com\r\nHUNT_PASSWORD=a=b\r\nPOLL_SECONDS=90",
+@pytest.fixture
+async def open_page(tmp_path):
+    pages = []
+
+    async def make(**defaults):
+        defaults = server.defaults_from({}) | defaults
+        page = TestClient(
+            TestServer(make_app(server.Scrapers(defaults, state=tmp_path / "state")))
+        )
+        await page.start_server()
+        pages.append(page)
+
+        async def post(path, headers, **body):
+            response = await page.post(f"/api/{path}", json=body, headers=headers)
+            return await response.json()
+
+        page.press = post
+        return page
+
+    yield make
+    for page in pages:
+        await page.close()
+
+
+SAVED = {"url": "https://x.com", "saved_pages": str(FIXTURES / "early")}
+
+
+async def test_jolly_roger_configures_it(jolly_roger, open_page):
+    page = await open_page(**SAVED)
+    zoe = jolly_roger.headers_for()
+    state = await page.press("refresh", zoe)
+    state = await page.press("accept", zoe, plan_id=state["plan"]["id"])
+    assert len(jolly_roger.puzzles) == 7
+    batch = state["batches"][0]
+    assert batch["by"] == "Zoë"
+    assert batch["items"][0]["jr_url"].endswith("/hunts/hunt1/puzzles/p3")
+    stale = await page.press("accept", zoe, plan_id="old")
+    assert "changed" in stale["error"]
+
+    # What someone else does is done with their key
+    sam = jolly_roger.headers_for(key="key2")
+    state = await page.press("undo", sam, batch_ids=[batch["id"]])
+    assert state["result"]["deleted"] == 7
+    assert jolly_roger.puzzles == {}
+    assert jolly_roger.keys[-1] == "Bearer key2"
+
+
+async def test_hunts_are_separate(jolly_roger, open_page):
+    page = await open_page(**SAVED)
+    first = await page.press("refresh", jolly_roger.headers_for())
+    first = await page.press(
+        "accept", jolly_roger.headers_for(), plan_id=first["plan"]["id"]
     )
-    settings = server.read_env(env)
-    assert settings["HUNT_URL"] == "https://b.com"
-    assert settings["JR_URL"] == "https://jr"
-    assert settings["HUNT_PASSWORD"] == "a=b"
-    assert settings["POLL_SECONDS"] == "30"
+    other = await page.press("refresh", jolly_roger.headers_for(hunt="hunt2"))
+    assert other["batches"] == []
+    assert first["batches"] != []
+
+
+async def test_opened_directly_it_cannot_touch_jolly_roger(jolly_roger, open_page):
+    page = await open_page(**SAVED)
+    ours = {"X-Hunt-Scraper": "1"}
+    state = await page.press("refresh", ours)
+    state = await page.press("accept", ours, plan_id=state["plan"]["id"])
+    assert state["jolly_roger"] is None
+    assert len(state["batches"][0]["items"]) == 7
+    assert jolly_roger.keys == []
+
+
+async def test_keeps_other_websites_out(open_page):
+    page = await open_page(**SAVED)
+    assert (await page.get("/")).status == 200
+    # Another website can't add this header without our permission
+    assert (await page.post("/api/refresh", json={})).status == 403
+    evil = {"Host": "evil.example"}
+    assert (await page.get("/api/state", headers=evil)).status == 403
+
+
+async def test_entering_the_login(jolly_roger, open_page, hunt_site, tmp_path):
+    page = await open_page()
+    site = f"http://localhost:{hunt_site.port}"
+    zoe = jolly_roger.headers_for(**{"X-Jolly-Roger-Hunt-Site": site})
+    state = await page.press("refresh", zoe)
+    # It knows the address from Jolly Roger, but not the login
+    assert state["settings"]["url"] == site
+    assert state["settings"]["needed"]
+
+    login = {"url": site, "username": "team", "post_hunt_mode": True}
+    state = await page.press("settings", zoe, **login, password="wrong")
+    assert "didn't accept" in state["error"]
+    state = await page.press("settings", zoe, **login, password="right")
+    assert state["error"] is None
+    assert state["plan"]["new_count"] == 7
+    assert not state["settings"]["needed"]
+    assert "right" not in str(state)
+
+    # Leaving the password empty keeps it
+    login["post_hunt_mode"] = False
+    state = await page.press("settings", zoe, **login, password="")
+    assert state["plan"]["new_count"] == 14
+
+    file = tmp_path / "state" / "hunt1.json"
+    assert file.stat().st_mode & 0o077 == 0
+
+    # A new site doesn't get the old one's password
+    elsewhere = {"X-Jolly-Roger-Hunt-Site": "https://elsewhere.example.com"}
+    zoe = jolly_roger.headers_for(**elsewhere)
+    state = await (await page.get("/api/state", headers=zoe)).json()
+    assert state["settings"]["url"] == "https://elsewhere.example.com"
+    assert state["settings"]["needed"]
+    assert not state["settings"]["has_password"]
+
+
+async def test_rejects_odd_addresses(jolly_roger, open_page):
+    page = await open_page()
+    zoe = jolly_roger.headers_for()
+    state = await page.press("settings", zoe, url="file:///etc/passwd", username="")
+    assert "address" in state["error"]
+
+
+def test_settings_from_env(tmp_path, monkeypatch):
+    env = tmp_path / ".env"
+    env.write_text("# A comment\nHUNT_URL='https://a.com'\nHUNT_PASSWORD=a=b\n")
+    for name in ("HUNT_URL", "HUNT_PASSWORD"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("HUNT_USERNAME", "team")
+    defaults = server.defaults_from(server.read_env(env))
+    assert defaults["login_host"] == "a.com"
+    assert (defaults["username"], defaults["password"]) == ("team", "a=b")

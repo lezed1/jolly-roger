@@ -98,7 +98,7 @@ class SiteClient(BaseClient):
 
     async def login(self) -> None:
         if not self.username or not self.password:
-            raise AuthError("Set HUNT_USERNAME and HUNT_PASSWORD in .env.")
+            raise AuthError("Enter your team's login for the hunt site.")
         page = await self._request("GET", self.url(self.site.LOGIN_PAGE))
         if not self.site.is_logged_in(page.soup):
             page = await self._post_form(
@@ -109,7 +109,7 @@ class SiteClient(BaseClient):
         if not self.site.is_logged_in(page.soup):
             raise AuthError(
                 f"The hunt site didn't accept the login for {self.username!r}. "
-                "Check HUNT_USERNAME and HUNT_PASSWORD in .env."
+                "Check the team name and password."
             )
         if self.post_hunt_mode:
             page = await self._request("GET", self.url("/puzzles"))

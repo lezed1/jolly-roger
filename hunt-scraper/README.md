@@ -6,24 +6,16 @@ page for reviewing what it's about to do and for undoing what it did. Based on
 
 ## Setup
 
-You need [uv](https://docs.astral.sh/uv/) and a Jolly Roger server running this
-branch, which adds API endpoints for listing and deleting puzzles.
+There isn't any to do on a server that runs `cloudformation/jolly-roger.yaml`,
+which starts the scraper next to Jolly Roger. People who can add and delete puzzles
+in a hunt get a Scraper link in Jolly Roger's navigation. The first time, enter your
+team's login for the hunt site there. If you set the hunt's homepage in Jolly Roger,
+the address is already filled in.
 
-```bash
-cd hunt-scraper
-cp .env.example .env # then fill it in
-uv run hunt-scraper
-```
-
-Then open <http://localhost:8765>. On Windows, you can double-click
-`start-windows.cmd` instead, which does all of this. Only run one copy per hunt.
-
-To look around without touching Jolly Roger, leave the `JR_` settings empty or
-add `--preview`. To also skip the hunt site, use saved pages:
-
-```bash
-uv run hunt-scraper --preview --saved-pages tests/fixtures/all
-```
+Each hunt in Jolly Roger has its own scraper. Jolly Roger checks who people are, and
+gives the scraper what it needs each time someone uses the page (see
+`imports/server/scraper.ts`). What it does in Jolly Roger is done as the last person
+who used the page, and stops working if they can't edit the hunt anymore.
 
 ## Using it
 
@@ -59,9 +51,9 @@ cd hunt-scraper
 docker compose up --build
 ```
 
-It prints where to go and how to sign in. Press Ctrl+C to stop. The hunt site's
-settings come from `.env`, and the `JR_` ones there are ignored. Saving `parser.py`
-takes effect right away, like it does without Docker.
+It prints where to go and how to sign in. Press Ctrl+C to stop. Saving `parser.py`
+takes effect right away. To skip entering the hunt site's login, copy `.env.example`
+to `.env` and put it there.
 
 To practice without the hunt site, use saved pages. Add this to `.env`:
 
@@ -81,30 +73,22 @@ unlock.
 
 ## On a server
 
-`cloudformation/jolly-roger.yaml` runs the scraper next to Jolly Roger. Pushing
-changes in this directory to `main` publishes a new image, which Watchtower puts on
-the server within a minute, without touching Jolly Roger.
+Pushing changes in this directory to `main` publishes a new image, which Watchtower
+puts on the server within a minute, without touching Jolly Roger. That puts every
+hunt's scraper in planning mode, so go live again.
 
-Its settings are in an encrypted Systems Manager parameter called `hunt-scraper`,
-with the same contents as `.env.example`. To make or change it, in the AWS console,
-go to Systems Manager > Parameter Store, and choose the type SecureString. The
-scraper reads it when it starts, so after a change, either push a change to the
-scraper or run `sudo docker restart hunt-scraper` on the server.
+The hunt site's login and the undo history are in `/var/lib/hunt-scraper` on the
+server. If the server is replaced, you need to enter the login again, and can't undo
+earlier changes from the scraper anymore.
 
-Whenever it restarts, it's in planning mode, so go live again. The undo history is
-in `/var/lib/hunt-scraper` on the server, and is lost if the server is replaced.
-
-People who can add and delete puzzles in a hunt get a Scraper link in Jolly
-Roger's navigation, which opens it at `/scraper/<hunt id>/`. Jolly Roger checks
-who they are (see `imports/server/scraper.ts`), so leave the scraper on its default
-address, where nothing outside the machine can reach it. `JR_HUNT_ID` is the only
-hunt that it accepts.
+The scraper has no login of its own, so leave it on its default address, where
+nothing outside the machine can reach it.
 
 ## During the hunt
 
-Edit `hunt_scraper/parser.py`, which has notes at the top. The page shows the new
-results each time you save. Start by setting `HUNT_URL`, and the two pages and
-`is_logged_in` at the top of the parser. Turn off `HUNT_POST_HUNT_MODE`.
+Edit `hunt_scraper/parser.py`, which has notes at the top. Start with the two pages
+and `is_logged_in` at the top of it. With the local setup above, the page shows the
+new results each time you save. Push to `main` to put it on the server.
 
 If a page's layout is new, save it into `tests/fixtures` to work on it offline.
 

@@ -46,9 +46,13 @@ describe("scraper", function () {
     });
 
   const logInForCookie = async () => {
-    const [cookie] = (await logIn()).headers.getSetCookie();
+    const cookie = (await logIn()).headers.get("Set-Cookie");
     return cookie!.split(";")[0]!;
   };
+
+  // Meteor's fetch turns this into an absolute URL
+  const redirectPath = (response: Response) =>
+    new URL(response.headers.get("Location")!, Meteor.absoluteUrl()).pathname;
 
   beforeEach(async function () {
     await resetDatabase("scraper");
@@ -87,8 +91,8 @@ describe("scraper", function () {
   it("signs operators in with a cookie that only the scraper gets", async function () {
     const response = await logIn();
     assert.equal(response.status, 303);
-    assert.equal(response.headers.get("Location"), `/scraper/${huntId}/`);
-    const [cookie] = response.headers.getSetCookie();
+    assert.equal(redirectPath(response), `/scraper/${huntId}/`);
+    const cookie = response.headers.get("Set-Cookie")!;
     assert.include(cookie, `Path=/scraper/${huntId}`);
     assert.include(cookie, "HttpOnly");
     assert.include(cookie, "SameSite=Strict");
@@ -128,7 +132,7 @@ describe("scraper", function () {
       headers: { Cookie: await logInForCookie() },
     });
     assert.equal(response.status, 302);
-    assert.equal(response.headers.get("Location"), `/scraper/${huntId}/`);
+    assert.equal(redirectPath(response), `/scraper/${huntId}/`);
   });
 
   it("says so when the scraper isn't running", async function () {
@@ -149,7 +153,7 @@ describe("scraper", function () {
     await MeteorUsers.updateAsync(userId, { $unset: { roles: 1 } });
     const response = await logIn();
     assert.equal(response.status, 401);
-    assert.isEmpty(response.headers.getSetCookie());
+    assert.isNull(response.headers.get("Set-Cookie"));
   });
 
   it("turns away operators of other hunts", async function () {

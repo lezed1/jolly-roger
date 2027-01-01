@@ -49,6 +49,29 @@ themselves. Discord announcements of new puzzles can't be taken back.
 If someone renames a round's `group:` tag in Jolly Roger, change it on this page
 too, so that the round's next puzzles get the new one.
 
+## Testing with a local Jolly Roger
+
+This starts Jolly Roger and the scraper together, and sets up a hunt and an admin
+to test with. You need [Meteor](https://docs.meteor.com/about/install.html).
+
+```bash
+uv run dev
+```
+
+It prints where to go and how to sign in. Press Ctrl+C to stop both. Your hunt
+site login comes from `.env`, and the `JR_` settings there are ignored. Without
+the hunt site, you can practice with saved pages. To see live mode react, go live,
+then copy the files from `tests/fixtures/all` over the ones in `state/site`:
+
+```bash
+mkdir state
+cp -r tests/fixtures/early state/site
+uv run dev --saved-pages state/site
+```
+
+The local Jolly Roger has no Google account connected, so its puzzles don't get
+spreadsheets. To start over with an empty database, run `meteor reset --db`.
+
 ## On a server
 
 Run it on the same machine as Jolly Roger. People who can add and delete puzzles

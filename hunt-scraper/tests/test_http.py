@@ -4,7 +4,7 @@ import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
-from hunt_scraper import parser
+from hunt_scraper import parser, server
 from hunt_scraper.client import SiteClient
 from hunt_scraper.jolly_roger import JollyRoger, JollyRogerError
 from hunt_scraper.server import make_app
@@ -199,3 +199,22 @@ async def test_requests_through_jolly_roger(make_engine, jr, monkeypatch):
         undo = {"batch_ids": [state["batches"][0]["id"]]}
         state = await (await page.post("/api/undo", json=undo, headers=ours)).json()
         assert {i["undone_by"] for i in state["batches"][0]["items"]} == {"Zoë"}
+
+
+def test_settings_come_from_every_source(tmp_path, monkeypatch):
+    env = tmp_path / ".env"
+    env.write_text("# A comment\nHUNT_URL=https://a.com\nJR_URL='https://jr'\n")
+    for name in ("HUNT_URL", "JR_URL", "HUNT_PASSWORD", "POLL_SECONDS"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("SETTINGS_SSM_PARAMETER", "hunt-scraper")
+    monkeypatch.setenv("POLL_SECONDS", "30")
+    monkeypatch.setattr(
+        server,
+        "read_ssm_parameter",
+        lambda name: "HUNT_URL=https://b.com\r\nHUNT_PASSWORD=a=b\r\nPOLL_SECONDS=90",
+    )
+    settings = server.read_env(env)
+    assert settings["HUNT_URL"] == "https://b.com"
+    assert settings["JR_URL"] == "https://jr"
+    assert settings["HUNT_PASSWORD"] == "a=b"
+    assert settings["POLL_SECONDS"] == "30"

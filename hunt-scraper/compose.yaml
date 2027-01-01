@@ -11,7 +11,7 @@ services:
     # The image that the server runs
     image: ghcr.io/lezed1/jolly-roger:latest
     # The image's own command reads settings from AWS
-    command: ["node", "main.js"]
+    command: [ "node", "main.js" ]
     environment:
       PORT: "3000"
       ROOT_URL: http://localhost:3000
@@ -30,7 +30,7 @@ services:
     build:
       context: .
       target: dev
-    command: ["dev"]
+    command: [ "dev" ]
     init: true
     # Jolly Roger looks for the scraper on its own machine, as on the server
     network_mode: service:jolly-roger
@@ -42,7 +42,7 @@ services:
 
   mongo:
     image: mongo:8
-    command: ["--replSet", "rs0", "--bind_ip_all"]
+    command: [ "--replSet", "rs0", "--bind_ip_all" ]
     healthcheck:
       # Jolly Roger needs a replica set, even if it's just one server
       test:

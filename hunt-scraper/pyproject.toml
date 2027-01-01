@@ -3,7 +3,12 @@ name = "hunt-scraper"
 version = "0.1.0"
 description = "Adds puzzles from a hunt site to Jolly Roger, with review and undo"
 requires-python = ">=3.11"
-dependencies = ["aiohttp>=3.9", "beautifulsoup4>=4.12", "html5lib>=1.1"]
+dependencies = [
+    "aiohttp>=3.9",
+    "beautifulsoup4>=4.12",
+    "boto3>=1.45.11",
+    "html5lib>=1.1",
+]
 
 [project.scripts]
 hunt-scraper = "hunt_scraper.server:main"

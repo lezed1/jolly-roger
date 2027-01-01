@@ -105,14 +105,33 @@ def make_app(engine: Engine, hosts=()) -> web.Application:
     return app
 
 
-def read_env(path: Path) -> dict:
-    """Settings from .env, which real environment variables override."""
+def parse_env(text: str) -> dict:
     values = {}
-    if path.exists():
-        for line in path.read_text(encoding="utf-8").splitlines():
-            name, equals, value = line.strip().partition("=")
-            if equals and not name.startswith("#"):
-                values[name.strip()] = value.strip().strip("\"'")
+    for line in text.splitlines():
+        name, equals, value = line.strip().partition("=")
+        if equals and not name.startswith("#"):
+            values[name.strip()] = value.strip().strip("\"'")
+    return values
+
+
+def read_ssm_parameter(name: str) -> str:
+    """On AWS, all of .env is in one encrypted Systems Manager parameter."""
+    import boto3
+
+    ssm = boto3.client("ssm")
+    try:
+        response = ssm.get_parameter(Name=name, WithDecryption=True)
+    except ssm.exceptions.ParameterNotFound:
+        print(f"There's no SSM parameter called {name}, so this is a preview.")
+        return ""
+    return response["Parameter"]["Value"]
+
+
+def read_env(path: Path) -> dict:
+    """Settings from .env and SSM, which real environment variables override."""
+    values = parse_env(path.read_text(encoding="utf-8")) if path.exists() else {}
+    if parameter := os.environ.get("SETTINGS_SSM_PARAMETER"):
+        values.update(parse_env(read_ssm_parameter(parameter)))
     return {**values, **os.environ}
 
 

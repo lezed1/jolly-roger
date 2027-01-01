@@ -81,21 +81,18 @@ unlock.
 
 ## On a server
 
-Pushing changes in this directory to `main` publishes an image at
-`ghcr.io/lezed1/jolly-roger-scraper`, and leaves Jolly Roger alone. It needs to run
-on the same machine as Jolly Roger, and only once. To set it up:
+`cloudformation/jolly-roger.yaml` runs the scraper next to Jolly Roger. Pushing
+changes in this directory to `main` publishes a new image, which Watchtower puts on
+the server within a minute, without touching Jolly Roger.
 
-```bash
-sudo mkdir -p /var/lib/hunt-scraper
-sudo nano /var/lib/hunt-scraper/.env # fill it in like .env.example
-sudo chmod 600 /var/lib/hunt-scraper/.env
-sudo docker run -d --name hunt-scraper --network=host --restart=unless-stopped \
-  -v /var/lib/hunt-scraper:/data ghcr.io/lezed1/jolly-roger-scraper
-```
+Its settings are in an encrypted Systems Manager parameter called `hunt-scraper`,
+with the same contents as `.env.example`. To make or change it, in the AWS console,
+go to Systems Manager > Parameter Store, and choose the type SecureString. The
+scraper reads it when it starts, so after a change, either push a change to the
+scraper or run `sudo docker restart hunt-scraper` on the server.
 
-After that, Watchtower updates it within a minute of a new image. After editing
-`.env`, run `sudo docker restart hunt-scraper`. Either way it starts in planning
-mode, so go live again. The undo history is in the same directory.
+Whenever it restarts, it's in planning mode, so go live again. The undo history is
+in `/var/lib/hunt-scraper` on the server, and is lost if the server is replaced.
 
 People who can add and delete puzzles in a hunt get a Scraper link in Jolly
 Roger's navigation, which opens it at `/scraper/<hunt id>/`. Jolly Roger checks

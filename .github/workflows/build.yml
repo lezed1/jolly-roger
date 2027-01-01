@@ -5,6 +5,11 @@ on:
   push:
     branches:
       - main
+    # The scraper has its own workflow. Building here for it too would restart
+    # Jolly Roger whenever the scraper changes.
+    paths-ignore:
+      - "hunt-scraper/**"
+      - ".github/workflows/scraper.yml"
   pull_request:
   workflow_dispatch:
 

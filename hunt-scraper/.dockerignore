@@ -1,0 +1,9 @@
+# Most importantly, keeps .env out of the image
+*
+!Dockerfile
+!pyproject.toml
+!uv.lock
+!README.md
+!hunt_scraper
+!tests
+**/__pycache__

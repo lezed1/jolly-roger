@@ -2,3 +2,6 @@
 # suite includes malformed package.json files, which by default meteor will try
 # and fail to parse
 **/node_modules/*/test
+
+# A separate Python tool, not part of the app
+hunt-scraper

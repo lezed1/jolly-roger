@@ -1,0 +1,245 @@
+import shutil
+import types
+from pathlib import Path
+
+import pytest
+
+from hunt_scraper import parser
+from hunt_scraper.engine import UserError
+from hunt_scraper.jolly_roger import JollyRogerError
+
+from .conftest import ROOT
+
+
+def rows(engine):
+    return {p["title"]: p for r in engine.plan["rounds"] for p in r["puzzles"]}
+
+
+def key(slug):
+    return f"{ROOT}/puzzle/{slug}"
+
+
+async def test_proposes_without_changing_anything(make_engine, jr):
+    engine = make_engine()
+    await engine.refresh()
+    assert engine.mode == "planning"
+    assert engine.plan["new_count"] == 7
+    assert rows(engine)["Misprints"]["tags"] == ["group:scrapyard"]
+    assert jr.puzzles == {}
+
+
+async def test_meta_tags(make_engine, site):
+    site.unlock_everything()
+    engine = make_engine()
+    await engine.refresh()
+    assert rows(engine)["Assembling Your Rocket"]["tags"] == [
+        "group:scrapyard",
+        "is:meta",
+        "meta-for:scrapyard",
+    ]
+    await engine.set_round_tag("scrapyard", "group:yard")
+    assert rows(engine)["Assembling Your Rocket"]["tags"] == [
+        "group:yard",
+        "is:meta",
+        "meta-for:yard",
+    ]
+
+
+async def test_accept_creates_what_was_reviewed(make_engine, jr):
+    engine = make_engine()
+    await engine.refresh()
+    old_id = engine.plan["id"]
+    await engine.set_puzzle(key("misprints"), {"skip": True})
+    await engine.set_puzzle(key("subsystem"), {"title": "Sub", "tags": ["x"]})
+    with pytest.raises(UserError):
+        await engine.accept(old_id)
+    assert jr.puzzles == {}
+
+    await engine.accept(engine.plan["id"])
+    created = {p["title"]: p["tags"] for p in jr.puzzles.values()}
+    assert len(created) == 6
+    assert "Misprints" not in created
+    assert created["Sub"] == ["x"]
+    assert engine.plan["new_count"] == 0
+
+
+async def test_cannot_go_live_with_puzzles_left_to_add(make_engine):
+    engine = make_engine()
+    await engine.refresh()
+    with pytest.raises(UserError):
+        await engine.go_live(engine.plan["id"])
+    assert engine.mode == "planning"
+
+
+async def test_leaves_puzzles_alone_that_people_added(make_engine, jr):
+    await jr.create_puzzle(title="Renamed", url=key("misprints") + "/", tags=[])
+    engine = make_engine()
+    await engine.refresh()
+    await engine.accept(engine.plan["id"])
+    assert len(jr.puzzles) == 7
+    await engine.undo([engine.state["batches"][0]["id"]])
+    assert [p["title"] for p in jr.puzzles.values()] == ["Renamed"]
+
+
+async def test_live_adds_new_puzzles(live, site, jr):
+    site.add_scrapyard_puzzles("one", "two")
+    await live.refresh()
+    assert live.mode == "live"
+    assert len(jr.puzzles) == 9
+    assert live.state["batches"][-1]["source"] == "live"
+    await live.refresh()
+    assert len(jr.puzzles) == 9
+
+
+async def test_live_pauses_for_a_new_round(live, site, jr):
+    site.unlock_everything()
+    await live.refresh()
+    assert live.mode == "planning"
+    assert len(jr.puzzles) == 7
+    assert any("Test Prep Center" in r for r in live.pause_reasons)
+    # Accepting it is all that it takes to go live again
+    await live.accept(live.plan["id"])
+    await live.go_live(live.plan["id"])
+    await live.refresh()
+    assert live.mode == "live"
+    assert len(jr.puzzles) == 14
+
+
+async def test_live_pauses_for_too_many_puzzles(live, site, jr):
+    site.add_scrapyard_puzzles(*"abcdef")
+    await live.refresh()
+    assert live.mode == "planning"
+    assert len(jr.puzzles) == 7
+
+
+async def test_live_pauses_when_puzzles_vanish(live, site):
+    site.edit("round__scrapyard", 'href="/puzzle/misprints"', "")
+    await live.refresh()
+    assert live.mode == "planning"
+    assert "“Misprints”" in live.pause_reasons[0]
+
+
+async def test_live_pauses_for_a_twin(live, site, jr):
+    await jr.create_puzzle(title="One!", url=key("typo"), tags=[])
+    site.add_scrapyard_puzzles("one")
+    await live.refresh()
+    assert live.mode == "planning"
+    assert len(jr.puzzles) == 8
+
+
+async def test_live_pauses_when_the_page_is_not_understood(live, site):
+    site.edit("puzzles", "rounds-list", "surprise")
+    await live.refresh()
+    assert live.mode == "planning"
+    assert "rounds-list" in live.error
+
+
+async def test_live_rides_out_a_brief_outage(live, jr, monkeypatch):
+    async def down():
+        raise JollyRogerError("down")
+
+    monkeypatch.setattr(jr, "list_puzzles", down)
+    await live.refresh()
+    await live.refresh()
+    assert live.mode == "live"
+    await live.refresh()
+    assert live.mode == "planning"
+
+
+async def test_undo_removes_a_batch_and_offers_it_again(live, site, jr):
+    site.add_scrapyard_puzzles("one", "two")
+    await live.refresh()
+    result = await live.undo([live.state["batches"][-1]["id"]])
+    assert result == {"deleted": 2, "kept": 0, "failed": 0}
+    assert len(jr.puzzles) == 7
+    # Live mode would only add them again
+    assert live.mode == "planning"
+    assert live.plan["new_count"] == 2
+
+
+async def test_undo_everything_needs_review_again(live, jr):
+    await live.undo([b["id"] for b in live.state["batches"]])
+    assert jr.puzzles == {}
+    assert live.plan["rounds"][0]["is_new"]
+
+
+async def test_undo_keeps_solved_puzzles(live, jr):
+    next(iter(jr.puzzles.values()))["answers"] = ["ANSWER"]
+    result = await live.undo([live.state["batches"][0]["id"]])
+    assert result == {"deleted": 6, "kept": 1, "failed": 0}
+    assert len(jr.puzzles) == 1
+
+
+async def test_does_not_add_back_what_people_deleted(live, jr):
+    puzzle_id = next(iter(jr.puzzles))
+    await jr.delete_puzzle(puzzle_id)
+    await live.refresh()
+    assert live.mode == "live"
+    assert len(jr.puzzles) == 6
+    await live.set_puzzle(key("counting-stars"), {"skip": False})
+    assert live.plan["new_count"] == 1
+
+
+async def test_undo_covers_a_create_that_timed_out(make_engine, jr, monkeypatch):
+    create = jr.create_puzzle
+
+    async def times_out(**kwargs):
+        await create(**kwargs)
+        raise JollyRogerError("timed out")
+
+    engine = make_engine()
+    await engine.refresh()
+    monkeypatch.setattr(jr, "create_puzzle", times_out)
+    await engine.accept(engine.plan["id"])
+    assert len(jr.puzzles) == 3  # gives up after that many in a row
+    await engine.undo([engine.state["batches"][0]["id"]])
+    assert jr.puzzles == {}
+
+
+async def test_stopping_a_batch(make_engine, jr, monkeypatch):
+    engine = make_engine()
+    await engine.refresh()
+    create = jr.create_puzzle
+
+    async def stop_after_first(**kwargs):
+        await engine.pause()
+        return await create(**kwargs)
+
+    monkeypatch.setattr(jr, "create_puzzle", stop_after_first)
+    await engine.accept(engine.plan["id"])
+    assert len(jr.puzzles) == 1
+    assert engine.plan["new_count"] == 6
+
+
+async def test_history_survives_a_restart(live, make_engine, jr):
+    engine = make_engine()
+    await engine.refresh()
+    assert engine.mode == "planning"
+    assert engine.plan["new_count"] == 0
+    await engine.undo([engine.state["batches"][0]["id"]])
+    assert jr.puzzles == {}
+
+
+async def test_edits_to_the_parser_take_effect(make_engine, tmp_path):
+    file = tmp_path / "parser.py"
+    shutil.copy(Path(parser.__file__), file)
+    module = types.ModuleType("hunt_scraper.edited_parser")
+    module.__dict__.update(__file__=str(file), __package__="hunt_scraper")
+    good = file.read_text(encoding="utf-8")
+    exec(good, module.__dict__)  # noqa: S102
+    engine = make_engine(parser_module=module)
+    await engine.refresh()
+
+    file.write_text(good + "\ndef broken(\n", encoding="utf-8")
+    await engine.refresh()
+    assert "SyntaxError" in engine.error
+    await engine.refresh()
+    assert "SyntaxError" in engine.error  # not quietly using the old version
+
+    file.write_text(
+        good.replace("answer in NO_ANSWER else answer", "True else ''"),
+        encoding="utf-8",
+    )
+    await engine.refresh()
+    assert engine.error is None
+    assert engine.plan["new_count"] == 7

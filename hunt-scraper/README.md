@@ -51,26 +51,33 @@ too, so that the round's next puzzles get the new one.
 
 ## Testing with a local Jolly Roger
 
-This starts Jolly Roger and the scraper together, and sets up a hunt and an admin
-to test with. You need [Meteor](https://docs.meteor.com/about/install.html).
+With [Docker](https://docs.docker.com/get-started/get-docker/), this runs both on
+your computer, and sets up a hunt and an admin to test with:
 
 ```bash
-uv run dev
+cd hunt-scraper
+docker compose up --build
 ```
 
-It prints where to go and how to sign in. Press Ctrl+C to stop both. Your hunt
-site login comes from `.env`, and the `JR_` settings there are ignored. Without
-the hunt site, you can practice with saved pages. To see live mode react, go live,
-then copy the files from `tests/fixtures/all` over the ones in `state/site`:
+It prints where to go and how to sign in. Press Ctrl+C to stop. The hunt site's
+settings come from `.env`, and the `JR_` ones there are ignored. Saving `parser.py`
+takes effect right away, like it does without Docker.
+
+To practice without the hunt site, use saved pages. Add this to `.env`:
 
 ```bash
-mkdir state
-cp -r tests/fixtures/early state/site
-uv run dev --saved-pages state/site
+HUNT_SAVED_PAGES=state/site
 ```
 
-The local Jolly Roger has no Google account connected, so its puzzles don't get
-spreadsheets. To start over with an empty database, run `meteor reset --db`.
+Then copy `tests/fixtures/early` to `state/site` before you start. Once you're live,
+copy the files in `tests/fixtures/all` over it, to see what happens when rounds
+unlock.
+
+- To get the newest Jolly Roger, run `docker compose pull`.
+- To try your own changes to Jolly Roger, build its image first, which takes a
+  while: `docker build -t ghcr.io/lezed1/jolly-roger:latest ..`
+- To start over with an empty database, run `docker compose down --volumes`.
+- Puzzles don't get spreadsheets, since there's no Google account connected.
 
 ## On a server
 

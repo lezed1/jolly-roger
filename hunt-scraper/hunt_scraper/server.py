@@ -116,7 +116,7 @@ def read_env(path: Path) -> dict:
     return {**values, **os.environ}
 
 
-def main():
+def main(*, announce=True):
     args = argparse.ArgumentParser(description=__doc__)
     args.add_argument("--port", type=int, default=8765)
     args.add_argument("--host", default="127.0.0.1", help="address to listen on")
@@ -147,8 +147,9 @@ def main():
 
     env = read_env(Path(".env"))
     root = env.get("HUNT_URL") or "https://mitmysteryfrhuntier.com"
-    if args.saved_pages:
-        client = SavedPagesClient(root, args.saved_pages)
+    saved_pages = args.saved_pages or env.get("HUNT_SAVED_PAGES")
+    if saved_pages:
+        client = SavedPagesClient(root, saved_pages)
     else:
         client = SiteClient(
             root,
@@ -177,7 +178,8 @@ def main():
     app = make_app(engine, args.allow_host)
 
     async def ready(_):
-        print(f"Open {url} (press Ctrl+C here to stop)", flush=True)
+        if announce:
+            print(f"Open {url} (press Ctrl+C here to stop)", flush=True)
         if args.open:
             asyncio.get_running_loop().call_later(1, webbrowser.open, url)
 

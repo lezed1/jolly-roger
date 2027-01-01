@@ -1,0 +1,65 @@
+# Jolly Roger and the scraper on your own computer, for testing. In this
+# directory, run:
+#
+#   docker compose up --build
+#
+# and see "Testing with a local Jolly Roger" in README.md.
+name: hunt-scraper
+
+services:
+  jolly-roger:
+    # The image that the server runs
+    image: ghcr.io/lezed1/jolly-roger:latest
+    # The image's own command reads settings from AWS
+    command: ["node", "main.js"]
+    environment:
+      PORT: "3000"
+      ROOT_URL: http://localhost:3000
+      MONGO_URL: mongodb://mongo/jolly-roger?replicaSet=rs0
+      MONGO_OPLOG_URL: mongodb://mongo/local?replicaSet=rs0
+      METEOR_REACTIVITY_ORDER: oplog,polling
+      MEDIASOUP_ANNOUNCED_IP: 127.0.0.1
+    ports:
+      # Only from this computer, since the admin's password is in the code
+      - "127.0.0.1:3000:3000"
+    depends_on:
+      mongo:
+        condition: service_healthy
+
+  scraper:
+    build:
+      context: .
+      target: dev
+    command: ["dev"]
+    init: true
+    # Jolly Roger looks for the scraper on its own machine, as on the server
+    network_mode: service:jolly-roger
+    volumes:
+      # So that edits to the parser take effect right away. Also has .env.
+      - .:/app
+    depends_on:
+      - jolly-roger
+
+  mongo:
+    image: mongo:8
+    command: ["--replSet", "rs0", "--bind_ip_all"]
+    healthcheck:
+      # Jolly Roger needs a replica set, even if it's just one server
+      test:
+        - CMD
+        - mongosh
+        - --quiet
+        - --eval
+        - |
+          try { rs.status() } catch {
+            rs.initiate({ _id: "rs0", members: [{ _id: 0, host: "mongo:27017" }] })
+          }
+          quit(db.hello().isWritablePrimary ? 0 : 1)
+      interval: 3s
+      timeout: 10s
+      retries: 20
+    volumes:
+      - mongo:/data/db
+
+volumes:
+  mongo:

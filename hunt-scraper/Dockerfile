@@ -1,22 +1,23 @@
-FROM python:3.13-slim AS base
-RUN pip install --no-cache-dir --root-user-action=ignore uv
-ENV UV_LINK_MODE=copy UV_PYTHON_DOWNLOADS=never
+FROM ghcr.io/astral-sh/uv:python3.13-trixie-slim AS base
+# Outside of /app, since compose.yaml mounts this directory there
+ENV UV_PROJECT_ENVIRONMENT=/venv UV_LINK_MODE=copy UV_PYTHON_DOWNLOADS=never
+ENV PATH="/venv/bin:$PATH" PYTHONUNBUFFERED=1
 WORKDIR /app
 COPY pyproject.toml uv.lock README.md ./
 COPY hunt_scraper hunt_scraper
 
-# CI runs this stage before publishing the next one
-FROM base AS test
+# For tests and compose.yaml. Runs the code in /app.
+FROM base AS dev
 COPY tests tests
 RUN uv sync --frozen
-CMD ["uv", "run", "--frozen", "pytest"]
+CMD ["pytest"]
 
 FROM base AS build
 RUN uv sync --frozen --no-dev --no-editable
 
-FROM python:3.13-slim
-COPY --from=build /app/.venv /app/.venv
-ENV PATH="/app/.venv/bin:$PATH" PYTHONUNBUFFERED=1
+FROM ghcr.io/astral-sh/uv:python3.13-trixie-slim
+COPY --from=build /venv /venv
+ENV PATH="/venv/bin:$PATH" PYTHONUNBUFFERED=1
 # Holds .env and the undo history, so mount a directory here to keep them
 WORKDIR /data
 VOLUME /data

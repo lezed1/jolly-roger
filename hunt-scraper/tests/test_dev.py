@@ -33,6 +33,16 @@ async def jolly_roger():
             if data["msg"] == "connect":
                 await ws.send_json({"msg": "connected", "session": "s"})
                 await ws.send_json({"msg": "ping"})
+            if data["msg"] == "sub":
+                await ws.send_json(
+                    {
+                        "msg": "added",
+                        "collection": "jr_api_keys",
+                        "id": "key-id",
+                        "fields": {"key": "key"},
+                    }
+                )
+                await ws.send_json({"msg": "ready", "subs": [data["id"]]})
             if data["msg"] != "method":
                 continue
             method, params = data["method"], data["params"]
@@ -59,7 +69,7 @@ async def jolly_roger():
                 reply["result"] = hunts[-1]
             elif method == "APIKeys.method.create":
                 keys.add("key")
-                reply["result"] = "key"
+                reply["result"] = "key-id"
             await ws.send_json(reply)
         return ws
 
@@ -92,5 +102,5 @@ async def test_sets_up_again_after_a_reset(jolly_roger):
 async def test_explains_when_the_database_is_someone_elses(jolly_roger):
     jolly_roger.users["someone@example.com"] = "x"
     async with aiohttp.ClientSession() as session:
-        with pytest.raises(dev.SetupError, match="meteor reset"):
+        with pytest.raises(dev.SetupError, match="down --volumes"):
             await dev.set_up(session, jolly_roger.url, {})

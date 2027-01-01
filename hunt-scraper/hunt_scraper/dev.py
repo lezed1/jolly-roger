@@ -1,18 +1,13 @@
-"""Starts Jolly Roger and the scraper together on this computer, for testing.
+"""Runs the scraper against a Jolly Roger on this computer, for testing.
 
-    uv run dev
-
-The first time, this makes an admin, a hunt and an API key in the local Jolly
-Roger. Options go to the scraper, such as --saved-pages tests/fixtures/all.
+compose.yaml uses this. It waits for Jolly Roger to start and, the first time,
+makes an admin, a hunt and an API key in it.
 """
 
 import asyncio
 import hashlib
 import json
 import os
-import shutil
-import signal
-import subprocess
 import sys
 import time
 from pathlib import Path
@@ -21,7 +16,6 @@ import aiohttp
 
 from . import server
 
-REPO = Path(__file__).resolve().parents[2]
 JOLLY_ROGER = "http://localhost:3000"
 SETTINGS = Path("state") / "dev.json"
 
@@ -29,7 +23,7 @@ SETTINGS = Path("state") / "dev.json"
 EMAIL = "dev@example.com"
 PASSWORD = "jollyroger"
 
-STARTUP_SECONDS = 20 * 60
+STARTUP_SECONDS = 5 * 60
 
 
 class SetupError(Exception):
@@ -56,6 +50,23 @@ async def call(ws, method: str, *params):
                 raise MethodError(data["error"])
             return data.get("result")
     raise SetupError("Jolly Roger closed the connection.")
+
+
+async def new_api_key(ws) -> str:
+    # This returns the key's ID. Jolly Roger only tells us the key itself when we
+    # subscribe to our keys, like the profile page does.
+    key_id = await call(ws, "APIKeys.method.create")
+    name = "APIKeys.publications.forSelf"
+    await ws.send_json({"msg": "sub", "id": name, "name": name, "params": []})
+    async for message in ws:
+        data = json.loads(message.data)
+        if data.get("msg") == "ping":
+            await ws.send_json({"msg": "pong"})
+        elif data.get("msg") == "added" and data["id"] == key_id:
+            return data["fields"]["key"]
+        elif data.get("msg") in ("ready", "nosub"):
+            break
+    raise SetupError("Jolly Roger didn't send us the API key that it made.")
 
 
 async def api_status(session, url: str, key: str | None = None):
@@ -105,68 +116,26 @@ async def set_up(session, url: str, saved: dict) -> dict:
             )
         except MethodError as error:
             raise SetupError(
-                "Your local Jolly Roger already has users, but not the one that "
-                f"this script makes ({error}). Either run `meteor reset --db` to "
-                "start with an empty database, or start the two separately and "
-                "put your own hunt and API key in .env."
+                "The local Jolly Roger already has users, but not the one that we "
+                f"make ({error}). To start with an empty database, run "
+                "`docker compose down --volumes`."
             ) from error
         hunt_id = await call(
             ws,
             "Hunts.methods.create",
             {"name": "Scraper test", "mailingLists": [], "hasGuessQueue": False},
         )
-        return {"api_key": await call(ws, "APIKeys.method.create"), "hunt_id": hunt_id}
+        return {"api_key": await new_api_key(ws), "hunt_id": hunt_id}
 
 
-def start_meteor() -> subprocess.Popen:
-    meteor = shutil.which("meteor")
-    if not meteor:
-        raise SetupError(
-            "Meteor isn't installed, or isn't on your PATH. To install it, run "
-            "`npx meteor`, then open a new terminal."
-        )
-    installed = REPO / "node_modules" / ".package-lock.json"
-    lock = REPO / "package-lock.json"
-    if not installed.exists() or installed.stat().st_mtime < lock.stat().st_mtime:
-        print("Installing Jolly Roger's packages...", flush=True)
-        if subprocess.run([meteor, "npm", "install"], cwd=REPO, check=False).returncode:
-            raise SetupError("Installing Jolly Roger's packages failed. See above.")
-    print("Starting Jolly Roger. The first time takes several minutes.", flush=True)
-    # In its own group, so that Ctrl+C reaches only us and we can stop it properly
-    if sys.platform == "win32":
-        group = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP}
-    else:
-        group = {"start_new_session": True}
-    return subprocess.Popen([meteor], cwd=REPO, stdin=subprocess.DEVNULL, **group)
-
-
-def stop_meteor(process: subprocess.Popen) -> None:
-    print("Stopping Jolly Roger...", flush=True)
-    if sys.platform == "win32":
-        subprocess.run(
-            ["taskkill", "/T", "/F", "/PID", str(process.pid)],
-            capture_output=True,
-            check=False,
-        )
-    else:
-        try:
-            os.killpg(process.pid, signal.SIGTERM)
-        except ProcessLookupError:
-            return
-    try:
-        process.wait(timeout=20)
-    except subprocess.TimeoutExpired:
-        process.kill()
-
-
-async def prepare(process: subprocess.Popen | None, url: str) -> dict:
+async def prepare(url: str) -> dict:
     async with aiohttp.ClientSession() as session:
+        if await api_status(session, url) is None:
+            print(f"Waiting for Jolly Roger at {url}...", flush=True)
         deadline = time.monotonic() + STARTUP_SECONDS
         while await api_status(session, url) is None:
-            if process and process.poll() is not None:
-                raise SetupError("Jolly Roger stopped. See above for why.")
             if time.monotonic() > deadline:
-                raise SetupError("Jolly Roger took too long to start.")
+                raise SetupError(f"There's no Jolly Roger at {url}.")
             await asyncio.sleep(2)
         saved = json.loads(SETTINGS.read_text("utf-8")) if SETTINGS.exists() else {}
         settings = await set_up(session, url, saved)
@@ -175,40 +144,22 @@ async def prepare(process: subprocess.Popen | None, url: str) -> dict:
     return settings
 
 
-async def is_running(url: str) -> bool:
-    async with aiohttp.ClientSession() as session:
-        return await api_status(session, url) is not None
-
-
 def main():
-    if {"-h", "--help"} & set(sys.argv):
-        server.main()
-    os.chdir(REPO / "hunt-scraper")
-    process = None
     try:
-        if asyncio.run(is_running(JOLLY_ROGER)):
-            print(f"Using the Jolly Roger that's already running at {JOLLY_ROGER}.")
-        else:
-            process = start_meteor()
-        settings = asyncio.run(prepare(process, JOLLY_ROGER))
-        os.environ.update(
-            JR_URL=JOLLY_ROGER,
-            JR_API_KEY=settings["api_key"],
-            JR_HUNT_ID=settings["hunt_id"],
-        )
-        print(
-            f"\nJolly Roger is ready: {JOLLY_ROGER}/hunts/{settings['hunt_id']}/puzzles"
-            f"\nSign in as {EMAIL} with the password {PASSWORD}, then click Scraper.\n",
-            flush=True,
-        )
-        server.main()
+        settings = asyncio.run(prepare(JOLLY_ROGER))
     except SetupError as error:
         sys.exit(f"\n{error}")
-    except KeyboardInterrupt:
-        pass
-    finally:
-        if process:
-            stop_meteor(process)
+    os.environ.update(
+        JR_URL=JOLLY_ROGER,
+        JR_API_KEY=settings["api_key"],
+        JR_HUNT_ID=settings["hunt_id"],
+    )
+    print(
+        f"\nReady! Open {JOLLY_ROGER}/hunts/{settings['hunt_id']}/puzzles"
+        f"\nSign in as {EMAIL} with the password {PASSWORD}, then click Scraper.\n",
+        flush=True,
+    )
+    server.main(announce=False)
 
 
 if __name__ == "__main__":

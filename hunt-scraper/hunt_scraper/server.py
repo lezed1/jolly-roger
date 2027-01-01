@@ -7,6 +7,7 @@ import os
 import sys
 import webbrowser
 from pathlib import Path
+from urllib.parse import unquote
 
 from aiohttp import web
 
@@ -26,6 +27,12 @@ async def guard(request: web.Request, handler):
         raise web.HTTPForbidden(text="Unknown host. See --allow-host.")
     if request.method != "GET" and "X-Hunt-Scraper" not in request.headers:
         raise web.HTTPForbidden(text="Missing header")
+    # Jolly Roger adds this when it passes on a request, having checked that the
+    # person can add and delete puzzles in this hunt
+    hunt = request.headers.get("X-Jolly-Roger-Hunt")
+    ours = request.app[ENGINE].jr.hunt_id
+    if hunt is not None and ours not in (hunt, PreviewJollyRoger.hunt_id):
+        raise web.HTTPForbidden(text="This scraper is set up for another hunt.")
     return await handler(request)
 
 
@@ -44,6 +51,11 @@ async def get_state(request):
     return web.json_response(request.app[ENGINE].snapshot())
 
 
+def who(request) -> str | None:
+    """Who pressed the button, if they came through Jolly Roger."""
+    return unquote(request.headers.get("X-Jolly-Roger-User", "")) or None
+
+
 def action(run):
     async def handler(request):
         engine = request.app[ENGINE]
@@ -51,7 +63,7 @@ def action(run):
         result = None
         try:
             # Finish what we started even if the person closes the page
-            result = await asyncio.shield(run(engine, body))
+            result = await asyncio.shield(run(engine, {**body, "by": who(request)}))
         except UserError as error:
             return web.json_response({"error": str(error)}, status=409)
         return web.json_response({**engine.snapshot(), "result": result})
@@ -68,10 +80,12 @@ def make_app(engine: Engine, hosts=()) -> web.Application:
             web.get("/", index),
             web.get("/api/state", get_state),
             web.post("/api/refresh", action(lambda e, _: e.refresh())),
-            web.post("/api/accept", action(lambda e, b: e.accept(b["plan_id"]))),
+            web.post(
+                "/api/accept", action(lambda e, b: e.accept(b["plan_id"], b["by"]))
+            ),
             web.post("/api/live", action(lambda e, b: e.go_live(b["plan_id"]))),
             web.post("/api/pause", action(lambda e, _: e.pause())),
-            web.post("/api/undo", action(lambda e, b: e.undo(b["batch_ids"]))),
+            web.post("/api/undo", action(lambda e, b: e.undo(b["batch_ids"], b["by"]))),
             web.post(
                 "/api/round", action(lambda e, b: e.set_round_tag(b["slug"], b["tag"]))
             ),

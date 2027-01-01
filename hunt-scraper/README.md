@@ -49,6 +49,15 @@ themselves. Discord announcements of new puzzles can't be taken back.
 If someone renames a round's `group:` tag in Jolly Roger, change it on this page
 too, so that the round's next puzzles get the new one.
 
+## On a server
+
+Run it on the same machine as Jolly Roger. People who can add and delete puzzles
+in a hunt get a Scraper link in Jolly Roger's navigation, which opens it at
+`/scraper/<hunt id>/`. Jolly Roger checks who they are (see
+`imports/server/scraper.ts`), so leave the scraper on its default address, where
+nothing outside the machine can reach it. `JR_HUNT_ID` is the only hunt that it
+accepts.
+
 ## During the hunt
 
 Edit `hunt_scraper/parser.py`, which has notes at the top. The page shows the new

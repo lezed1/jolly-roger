@@ -3,14 +3,19 @@ import { faBullhorn } from "@fortawesome/free-solid-svg-icons/faBullhorn";
 import { faFaucet } from "@fortawesome/free-solid-svg-icons/faFaucet";
 import { faMap } from "@fortawesome/free-solid-svg-icons/faMap";
 import { faReceipt } from "@fortawesome/free-solid-svg-icons/faReceipt";
+import { faRobot } from "@fortawesome/free-solid-svg-icons/faRobot";
 import { faTags } from "@fortawesome/free-solid-svg-icons/faTags";
 import { faUsers } from "@fortawesome/free-solid-svg-icons/faUsers";
 import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
+import { useCallback } from "react";
 import Nav from "react-bootstrap/Nav";
 import { useTranslation } from "react-i18next";
 import { NavLink, useParams } from "react-router";
 import styled, { css } from "styled-components";
 import Hunts from "../../lib/models/Hunts";
+import { userHasPermissionForAction } from "../../lib/permission_stubs";
+import { useMeteorUser } from "../hooks/useMeteorUser";
+import openScraper from "../openScraper";
 import { mediaBreakpointDown } from "./styling/responsive";
 
 const JRLinkList = styled(Nav)`
@@ -138,7 +143,19 @@ const MenuIcon = styled(FontAwesomeIcon)`
 const HuntNav = () => {
   const huntId = useParams<"huntId">().huntId!;
   const hunt = useTracker(() => Hunts.findOne(huntId), [huntId]);
+  const user = useMeteorUser();
+  const canUseScraper =
+    userHasPermissionForAction(user, hunt, "editPuzzles") &&
+    userHasPermissionForAction(user, hunt, "deletePuzzles");
   const { t } = useTranslation();
+
+  const onScraperClick = useCallback(
+    (e: React.MouseEvent) => {
+      e.preventDefault();
+      openScraper(huntId);
+    },
+    [huntId],
+  );
 
   if (huntId && hunt) {
     const huntLink = hunt.homepageUrl && (
@@ -211,6 +228,20 @@ const HuntNav = () => {
             {t("chat.firehose.title", "Firehose")}
           </StyledPuzzleListLinkLabel>
         </StyledPuzzleListLinkAnchor>
+
+        {canUseScraper && (
+          <StyledPuzzleListLinkAnchor
+            to={`/scraper/${huntId}/`}
+            target="_blank"
+            title={t("navigation.scraper", "Scraper")}
+            onClick={onScraperClick}
+          >
+            <MenuIcon icon={faRobot} />
+            <StyledPuzzleListLinkLabel>
+              {t("navigation.scraper", "Scraper")}
+            </StyledPuzzleListLinkLabel>
+          </StyledPuzzleListLinkAnchor>
+        )}
 
         {huntLink}
       </JRLinkList>

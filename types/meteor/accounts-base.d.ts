@@ -25,6 +25,15 @@ declare module "meteor/accounts-base" {
     // at startup without awaiting the result.
     function init(): Promise<void>;
 
+    // Server-only
+    function _insertLoginToken(
+      userId: string,
+      stampedToken: { token: string; when: Date },
+    ): Promise<void>;
+
+    // Client-only
+    function _storedLoginToken(): string | null | undefined;
+
     function removeDefaultRateLimit(): void;
     function setDefaultPublishFields(
       fields: Partial<Record<keyof Meteor.User, 1 | 0>>,

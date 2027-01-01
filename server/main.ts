@@ -41,6 +41,7 @@ import "../imports/server/gdriveActivityFetcher";
 import "../imports/server/assets";
 import "../imports/server/browserconfig";
 import "../imports/server/site-manifest";
+import "../imports/server/scraper";
 import "../imports/server/server-render";
 import "../imports/server/cleanupUploadTokens";
 import "../imports/server/subscribers";

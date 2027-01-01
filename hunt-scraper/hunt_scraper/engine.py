@@ -206,7 +206,9 @@ class Engine:
 
     # Changing Jolly Roger
 
-    async def _create(self, plan: dict, source: str) -> dict | None:
+    async def _create(
+        self, plan: dict, source: str, by: str | None = None
+    ) -> dict | None:
         puzzles = planner.new_puzzles(plan)
         if not puzzles:
             return None
@@ -214,6 +216,7 @@ class Engine:
             "id": f"{int(time.time() * 1000)}",
             "at": time.time(),
             "source": source,
+            "by": by,
             "rounds": [r["slug"] for r in plan["rounds"] if r["is_new"] and r["slug"]],
             "items": [],
         }
@@ -291,11 +294,11 @@ class Engine:
             if self.mode == LIVE:
                 await self._live_step()
 
-    async def accept(self, plan_id: str) -> None:
+    async def accept(self, plan_id: str, by: str | None = None) -> None:
         """Creates exactly the puzzles in the proposal that the person saw."""
         async with self._lock:
             plan = self._reviewed_plan(plan_id)
-            await self._create(plan, "accepted")
+            await self._create(plan, "accepted", by)
             self._approve(plan)
             self.pause_reasons = []
             await self._check()
@@ -317,7 +320,7 @@ class Engine:
         self.mode = PLANNING
         self.pause_reasons = []
 
-    async def undo(self, batch_ids: list[str]) -> dict:
+    async def undo(self, batch_ids: list[str], by: str | None = None) -> dict:
         """Deletes what these batches created, and goes back to planning mode.
 
         Leaves puzzles that have an answer, since people have worked on them.
@@ -352,6 +355,7 @@ class Engine:
                             counts["failed"] += 1
                             continue
                     item["status"] = "undone"
+                    item["undone_by"] = by
                     item.pop("error", None)
                     counts["deleted"] += 1
                     self._save()

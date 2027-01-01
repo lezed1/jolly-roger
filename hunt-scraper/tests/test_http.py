@@ -178,3 +178,24 @@ async def test_page_buttons(make_engine, jr):
         state = await (await page.post("/api/undo", json=undo, headers=ours)).json()
         assert state["result"]["deleted"] == 7
         assert jr.puzzles == {}
+
+
+async def test_requests_through_jolly_roger(make_engine, jr, monkeypatch):
+    monkeypatch.setattr(jr, "hunt_id", "hunt1")
+    engine = make_engine()
+    async with TestClient(TestServer(make_app(engine))) as page:
+        other = {"X-Jolly-Roger-Hunt": "hunt2"}
+        assert (await page.get("/", headers=other)).status == 403
+        ours = {
+            "X-Hunt-Scraper": "1",
+            "X-Jolly-Roger-Hunt": "hunt1",
+            "X-Jolly-Roger-User": "Zo%C3%AB",
+        }
+        assert (await page.get("/", headers=ours)).status == 200
+        state = await (await page.post("/api/refresh", json={}, headers=ours)).json()
+        accept = {"plan_id": state["plan"]["id"]}
+        state = await (await page.post("/api/accept", json=accept, headers=ours)).json()
+        assert state["batches"][0]["by"] == "Zoë"
+        undo = {"batch_ids": [state["batches"][0]["id"]]}
+        state = await (await page.post("/api/undo", json=undo, headers=ours)).json()
+        assert {i["undone_by"] for i in state["batches"][0]["items"]} == {"Zoë"}

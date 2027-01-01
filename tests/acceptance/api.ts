@@ -98,6 +98,66 @@ describe("API", function () {
     assert.equal(await Puzzles.find().countAsync(), 1);
   });
 
+  it("lists the hunt's puzzles, without deleted ones", async function () {
+    const body = { ...puzzle, url: "https://example.com/puzzle" };
+    const { id } = await (await postPuzzle(body)).json();
+    const other = await (await postPuzzle(puzzle)).json();
+    await Puzzles.updateAsync(other.id, { $set: { deleted: true } });
+
+    const response = await request(`hunts/${huntId}/puzzles`);
+    assert.equal(response.status, 200);
+    assert.deepEqual(await response.json(), {
+      puzzles: [
+        {
+          _id: id,
+          title: puzzle.title,
+          url: body.url,
+          tags: puzzle.tags,
+          answers: [],
+        },
+      ],
+    });
+  });
+
+  it("deletes puzzles, after which their URL can be used again", async function () {
+    const body = { ...puzzle, url: "https://example.com/puzzle" };
+    const { id } = await (await postPuzzle(body)).json();
+    const destroy = () =>
+      request(`hunts/${huntId}/puzzles/${id}`, { method: "DELETE" });
+
+    assert.equal((await destroy()).status, 200);
+    assert.isUndefined(await Puzzles.findOneAsync(id));
+    assert.isDefined(await Puzzles.findOneDeletedAsync(id));
+    assert.equal((await destroy()).status, 404);
+    assert.equal((await postPuzzle(body)).status, 200);
+  });
+
+  it("only deletes puzzles through the hunt they are in", async function () {
+    const { id } = await (await postPuzzle(puzzle)).json();
+    const otherHuntId = await Hunts.insertAsync({
+      name: "Other hunt",
+      hasGuessQueue: true,
+      createdBy: (await MeteorUsers.findOneAsync({}))!._id,
+    });
+
+    const response = await request(`hunts/${otherHuntId}/puzzles/${id}`, {
+      method: "DELETE",
+    });
+    assert.equal(response.status, 404);
+    assert.isDefined(await Puzzles.findOneAsync(id));
+  });
+
+  it("only lets users who can delete puzzles delete them", async function () {
+    const { id } = await (await postPuzzle(puzzle)).json();
+    await MeteorUsers.updateAsync({}, { $unset: { roles: 1 } });
+
+    const response = await request(`hunts/${huntId}/puzzles/${id}`, {
+      method: "DELETE",
+    });
+    assert.equal(response.status, 401);
+    assert.isDefined(await Puzzles.findOneAsync(id));
+  });
+
   const { title: _title, ...untitled } = puzzle;
   for (const [description, body] of [
     ["a missing field", untitled],

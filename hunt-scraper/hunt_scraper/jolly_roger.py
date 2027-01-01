@@ -89,23 +89,32 @@ class JollyRoger:
     async def delete_puzzle(self, puzzle_id: str) -> None:
         await self._call("DELETE", f"/puzzles/{puzzle_id}")
 
-    async def load_state(self) -> dict:
+    async def load_state(self) -> tuple[dict, list[str] | None]:
         """Gets what we saved, and stops any scraper that loaded it before us from
-        saving over it."""
+        saving over it.
+
+        Also says why live mode is paused, if Jolly Roger is telling people so.
+        """
         writer = secrets.token_hex(16)
         body = {"token": self.state_token, "writer": writer}
-        saved = (await self._call("POST", "/scraperState/load", body))["state"]
+        reply = await self._call("POST", "/scraperState/load", body)
         self._writer = writer
-        return json.loads(saved) if saved else {}
+        saved = reply["state"]
+        return json.loads(saved) if saved else {}, reply.get("pauseReasons")
 
     async def save_state(self, state: dict) -> None:
-        body = {
-            "token": self.state_token,
-            "writer": self._writer,
-            "state": json.dumps(state),
-        }
+        await self._put("/scraperState", {"state": json.dumps(state)})
+
+    async def report_status(self, status: dict) -> None:
+        """Says whether live mode is on, so that Jolly Roger can tell people when it
+        pauses. Expected after every check while it's on, or else it assumes that we
+        crashed."""
+        await self._put("/scraperState/status", {"status": status})
+
+    async def _put(self, path: str, body: dict) -> None:
+        body = {"token": self.state_token, "writer": self._writer, **body}
         try:
-            await self._call("PUT", "/scraperState", body)
+            await self._call("PUT", path, body)
         except JollyRogerError as error:
             if error.status == 409:
                 raise TakenOverError(
@@ -130,6 +139,7 @@ class PreviewJollyRoger:
         self.puzzles: dict[str, dict] = {}
         self._ids = itertools.count(1)
         self._state = "{}"
+        self.status = {"mode": "off"}
 
     def puzzle_url(self, puzzle_id):
         return None
@@ -155,10 +165,15 @@ class PreviewJollyRoger:
             raise JollyRogerError("Jolly Roger answered 404 Not Found", 404)
 
     async def load_state(self):
-        return json.loads(self._state)
+        if self.status["mode"] == "live":
+            self.status = {"mode": "paused", "reasons": ["The scraper restarted."]}
+        return json.loads(self._state), self.status.get("reasons")
 
     async def save_state(self, state):
         self._state = json.dumps(state)
+
+    async def report_status(self, status):
+        self.status = status
 
     async def close(self):
         pass

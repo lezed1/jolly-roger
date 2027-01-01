@@ -19,11 +19,24 @@ const ScraperState = withTimestamps(
     writer: nonEmptyString.optional(),
     // JSON. Only the scraper knows what's in it.
     state: nonEmptyString.optional(),
+    // While live mode is on, when the scraper last checked the hunt site
+    liveAt: z.date().optional(),
+    // Set when live mode stopped without anyone turning it off, until someone
+    // turns it back on or says to leave it off
+    pause: z
+      .object({
+        reasons: nonEmptyString.array(),
+        since: z.date(),
+        // Who has closed the notification about it
+        dismissedBy: foreignKey.array(),
+      })
+      .optional(),
   }),
 );
 
 const ScraperStates = new Model("jr_scraper_states", ScraperState);
 ScraperStates.addIndex({ hunt: 1 }, { unique: true });
+ScraperStates.addIndex({ liveAt: 1 });
 export type ScraperStateType = ModelType<typeof ScraperStates>;
 
 export default ScraperStates;

@@ -1,3 +1,4 @@
+import asyncio
 import shutil
 import types
 from pathlib import Path
@@ -314,6 +315,90 @@ async def test_an_old_scraper_gives_way_to_a_new_one(live, site, jr, monkeypatch
     await live.refresh()
     assert len(live.state["batches"]) == 1
     assert live.plan["new_count"] == 1
+
+
+async def reported(engine, jr):
+    """What Jolly Roger was told last."""
+    while engine._reports:
+        await asyncio.wait(engine._reports)
+    return jr.status
+
+
+async def test_reports_live_mode_after_every_check(live, jr):
+    assert await reported(live, jr) == {"mode": "live"}
+    jr.status = None
+    await live.refresh()
+    assert await reported(live, jr) == {"mode": "live"}
+    jr.status = None
+    await live.pause()
+    assert await reported(live, jr) == {"mode": "off"}
+    await live.refresh()
+    assert await reported(live, jr) == {"mode": "off"}
+
+
+async def test_reports_why_it_paused(live, site, jr):
+    site.unlock_everything()
+    await live.refresh()
+    assert await reported(live, jr) == {
+        "mode": "paused",
+        "reasons": live.pause_reasons,
+    }
+    assert live.snapshot()["alerting"]
+    # Adding the puzzles isn't enough
+    await live.accept(live.plan["id"])
+    assert live.snapshot()["alerting"]
+    await live.go_live(live.plan["id"])
+    assert await reported(live, jr) == {"mode": "live"}
+    assert not live.snapshot()["alerting"]
+
+
+async def test_reports_when_undoing_turns_it_off(live, jr):
+    await live.undo([live.state["batches"][0]["id"]], "Zoë")
+    status = await reported(live, jr)
+    assert status == {"mode": "paused", "reasons": ["Zoë undid some puzzles."]}
+    await live.leave_off()
+    assert await reported(live, jr) == {"mode": "off"}
+
+
+async def test_planning_reports_nothing(make_engine, site, jr):
+    jr.status = {"mode": "off", "untouched": True}
+    engine = make_engine()
+    await engine.refresh()
+    await engine.accept(engine.plan["id"])
+    site.edit("puzzles", "rounds-list", "surprise")
+    await engine.refresh()
+    assert (await reported(engine, jr))["untouched"]
+
+
+async def test_says_so_when_it_restarts(live, make_engine, jr):
+    await live.close()
+    assert jr.status == {"mode": "paused", "reasons": ["The scraper restarted."]}
+    engine = make_engine()
+    await engine.refresh()
+    assert engine.alerting
+    assert engine.pause_reasons == ["The scraper restarted."]
+
+
+async def test_reports_again_if_that_failed(live, site, jr, monkeypatch):
+    await reported(live, jr)
+    report = jr.report_status
+
+    async def down(_):
+        raise JollyRogerError("down")
+
+    monkeypatch.setattr(jr, "report_status", down)
+    site.unlock_everything()
+    await live.refresh()
+    assert (await reported(live, jr)) == {"mode": "live"}
+
+    monkeypatch.setattr(jr, "report_status", report)
+    monkeypatch.setattr("hunt_scraper.engine.REPORT_RETRY_SECONDS", 0)
+    live.poll_seconds = 0.01
+    running = asyncio.create_task(live.run())
+    async with asyncio.timeout(5):
+        while jr.status["mode"] != "paused":
+            await asyncio.sleep(0.01)
+    running.cancel()
 
 
 async def test_edits_to_the_parser_take_effect(make_engine, tmp_path):

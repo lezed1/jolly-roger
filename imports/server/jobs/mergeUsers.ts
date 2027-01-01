@@ -124,7 +124,7 @@ const MODELS_EXPLICITLY_SKIPPED = [
   Locks,
   MonitorConnectAcks,
   MonitorConnectRequests,
-  ScraperStates,
+  ScraperStates, // Only has who closed a notification, which isn't worth moving
   Servers,
 ];
 

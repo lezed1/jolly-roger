@@ -33,6 +33,12 @@ adds nothing and goes back to planning mode when:
 - a new puzzle has the same title as one that's already in Jolly Roger
 - the site can't be read, or Jolly Roger doesn't accept a puzzle
 
+When that happens, or live mode stops for another reason, Jolly Roger shows a
+notification to everyone who can use the scraper. The Scraper link also gets a red
+mark, until someone goes live again or presses **Leave it off** on the scraper's page.
+If the scraper crashes, that takes about 5 minutes. Turning live mode off with
+**Pause** doesn't notify anyone.
+
 **Undo** is in the history at the bottom of the page. It deletes the puzzles that
 one batch added, or everything back to that batch, and goes back to planning mode.
 It keeps puzzles that have an answer, and never touches puzzles that people added
@@ -76,7 +82,7 @@ unlock.
 
 Pushing changes in this directory to `main` publishes a new image, which Watchtower
 puts on the server within a minute, without touching Jolly Roger. That puts every
-hunt's scraper in planning mode, so go live again.
+hunt's scraper in planning mode, so go live again. Jolly Roger shows that as a pause.
 
 The hunt site's login, the undo history and everything else that it remembers are in
 Jolly Roger's database, so they survive replacing the server. Nobody can get the

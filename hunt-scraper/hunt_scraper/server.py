@@ -139,6 +139,7 @@ ACTIONS = {
     "accept": lambda e, b: e.accept(b["plan_id"], b["by"]),
     "live": lambda e, b: e.go_live(b["plan_id"]),
     "pause": lambda e, _: e.pause(),
+    "leave_off": lambda e, _: e.leave_off(),
     "undo": lambda e, b: e.undo(b["batch_ids"], b["by"]),
     "round": lambda e, b: e.set_round_tag(b["slug"], b["tag"]),
     "puzzle": lambda e, b: e.set_puzzle(b["key"], b["changes"]),

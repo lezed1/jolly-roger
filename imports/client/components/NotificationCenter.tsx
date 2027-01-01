@@ -43,10 +43,12 @@ import chatNotificationsForSelf from "../../lib/publications/chatNotificationsFo
 import googleScriptInfo from "../../lib/publications/googleScriptInfo";
 import pendingAnnouncementsForSelf from "../../lib/publications/pendingAnnouncementsForSelf";
 import pendingGuessesForSelf from "../../lib/publications/pendingGuessesForSelf";
+import scraperPausesForSelf from "../../lib/publications/scraperPausesForSelf";
 import configureEnsureGoogleScript from "../../methods/configureEnsureGoogleScript";
 import dismissBookmarkNotification from "../../methods/dismissBookmarkNotification";
 import dismissChatNotifications from "../../methods/dismissChatNotifications";
 import dismissPendingAnnouncement from "../../methods/dismissPendingAnnouncement";
+import dismissScraperPause from "../../methods/dismissScraperPause";
 import linkUserDiscordAccount from "../../methods/linkUserDiscordAccount";
 import setGuessState from "../../methods/setGuessState";
 import { guessURL } from "../../model-helpers";
@@ -58,6 +60,8 @@ import { useBlockReasons } from "../hooks/useBlockUpdate";
 import { useMeteorUser } from "../hooks/useMeteorUser";
 import useTypedSubscribe from "../hooks/useTypedSubscribe";
 import indexedDisplayNames from "../indexedDisplayNames";
+import openScraper from "../openScraper";
+import { ScraperPauses } from "../scraperPauses";
 import AnnouncementToast from "./AnnouncementToast";
 import CalendarTime from "./CalendarTime";
 import ChatMessage from "./ChatMessage";
@@ -746,6 +750,74 @@ const BookmarkNotificationMessage = ({
   );
 };
 
+// Only this part scrolls, so that the button stays in view
+const ScraperPauseReasons = styled.ul`
+  max-height: 8rem;
+  overflow-y: auto;
+  margin: 0.25rem 0 0;
+`;
+
+const ScraperPausedMessage = ({
+  hunt,
+  huntName,
+  reasons,
+  since,
+}: {
+  hunt: string;
+  huntName?: string;
+  reasons: string[];
+  since: Date;
+}) => {
+  const { t } = useTranslation();
+  const dismiss = useCallback(
+    () => dismissScraperPause.call({ huntId: hunt, since }),
+    [hunt, since],
+  );
+  const open = useCallback(() => {
+    openScraper(hunt);
+    dismiss();
+  }, [hunt, dismiss]);
+
+  return (
+    <Toast onClose={dismiss}>
+      <Toast.Header>
+        <strong className="me-auto">
+          {t("notification.scraperPaused.header", "Hunt scraper paused")}
+        </strong>
+        <StyledNotificationTimestamp>
+          <CalendarTime date={since} />
+        </StyledNotificationTimestamp>
+      </Toast.Header>
+      <Toast.Body>
+        <StyledNotificationRow>
+          {huntName
+            ? t(
+                "notification.scraperPaused.bodyWithHunt",
+                "New puzzles in {{huntName}} aren't being added until someone turns live mode back on.",
+                { huntName },
+              )
+            : t(
+                "notification.scraperPaused.body",
+                "New puzzles aren't being added until someone turns live mode back on.",
+              )}
+          <ScraperPauseReasons>
+            {reasons.map((reason) => (
+              <li key={reason}>{reason}</li>
+            ))}
+          </ScraperPauseReasons>
+        </StyledNotificationRow>
+        <StyledNotificationActionBar>
+          <StyledNotificationActionItem>
+            <Button variant="outline-primary" onClick={open} size="sm">
+              {t("notification.scraperPaused.open", "Open the scraper")}
+            </Button>
+          </StyledNotificationActionItem>
+        </StyledNotificationActionBar>
+      </Toast.Body>
+    </Toast>
+  );
+};
+
 const ReloadRequiredNotification = ({ reasons }: { reasons: string[] }) => {
   const reload = useCallback(() => window.location.reload(), []);
 
@@ -955,6 +1027,12 @@ const NotificationCenter = () => {
   );
   const bookmarkNotificationsLoading = useTypedSubscribe(
     bookmarkNotificationsForSelf,
+  );
+
+  useTypedSubscribe(scraperPausesForSelf);
+  const scraperPauses = useTracker(
+    () => ScraperPauses.find({ "pause.dismissed": false }).fetch(),
+    [],
   );
 
   const disableDingwords = useTracker(() => Flags.active("disable.dingwords"));
@@ -1186,6 +1264,18 @@ const NotificationCenter = () => {
       />,
     );
   }
+
+  scraperPauses.forEach(({ _id, hunt, pause }) => {
+    messages.push(
+      <ScraperPausedMessage
+        key={_id}
+        hunt={hunt}
+        huntName={hunts.get(hunt)?.name}
+        reasons={pause.reasons}
+        since={pause.since}
+      />,
+    );
+  });
 
   guesses.forEach((g) => {
     const dismissedAt = dismissedGuesses[g._id];

@@ -10,7 +10,7 @@ import APIKeys from "../lib/models/APIKeys";
 import type { HuntType } from "../lib/models/Hunts";
 import MeteorUsers from "../lib/models/MeteorUsers";
 import { primaryEmail } from "../lib/models/User";
-import { huntAction, loggedIn } from "./access";
+import { loggedIn, scraperUser } from "./access";
 import expressAsyncWrapper from "./expressAsyncWrapper";
 import ignoringDuplicateKeyErrors from "./ignoringDuplicateKeyErrors";
 import ScraperStates from "./models/ScraperStates";
@@ -45,8 +45,7 @@ async function authorize(
         })
       : undefined,
   );
-  await huntAction("editPuzzles")(user, { huntId });
-  const { hunt } = await huntAction("deletePuzzles")(user, { huntId });
+  const { hunt } = await scraperUser(user, { huntId });
   return { user, hunt };
 }
 
@@ -118,7 +117,10 @@ scraper.post(
   handler(async (req, res) => {
     const { huntId } = req.params;
     const token = req.body?.token;
-    await authorize(token, huntId);
+    const { user } = await authorize(token, huntId);
+    // So that the page's first requests, which come all at once, don't have to
+    // wait for each other to make one
+    await apiKeyFor(user);
     const path = `/scraper/${encodeURIComponent(huntId)}`;
     res.cookie(COOKIE, token, {
       httpOnly: true,

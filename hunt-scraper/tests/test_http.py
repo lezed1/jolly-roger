@@ -168,7 +168,9 @@ async def jolly_roger():
             raise web.HTTPForbidden
         saved = states.setdefault(request.match_info["hunt"], {"state": None})
         saved["writer"] = body["writer"]
-        return web.json_response({"state": saved["state"]})
+        return web.json_response(
+            {"state": saved["state"], "pauseReasons": saved.get("reasons")}
+        )
 
     async def save(request):
         body = await request.json()
@@ -176,6 +178,14 @@ async def jolly_roger():
         if body["token"] != "token" or not saved or saved["writer"] != body["writer"]:
             raise web.HTTPConflict
         saved["state"] = body["state"]
+        return web.json_response({})
+
+    async def status(request):
+        body = await request.json()
+        saved = states[request.match_info["hunt"]]
+        if body["token"] != "token" or saved["writer"] != body["writer"]:
+            raise web.HTTPConflict
+        saved["reasons"] = body["status"].get("reasons")
         return web.json_response({})
 
     async def handler(request):
@@ -194,6 +204,7 @@ async def jolly_roger():
     app = web.Application()
     app.router.add_post("/api/hunts/{hunt}/scraperState/load", load)
     app.router.add_put("/api/hunts/{hunt}/scraperState", save)
+    app.router.add_put("/api/hunts/{hunt}/scraperState/status", status)
     app.router.add_route("*", "/api/hunts/hunt1/puzzles", handler)
     app.router.add_route("*", "/api/hunts/hunt1/puzzles/{id}", handler)
     async with TestServer(app) as server_:
@@ -286,12 +297,12 @@ async def test_needs_the_token_for_its_state(jolly_roger, open_page):
 async def test_a_conflict_means_that_it_was_taken_over(jolly_roger):
     url = str(jolly_roger.make_url("/"))
     old, new = (JollyRoger(url, "key", "hunt1", "token") for _ in range(2))
-    assert await old.load_state() == {}
+    assert await old.load_state() == ({}, None)
     await old.save_state({"a": 1})
-    assert await new.load_state() == {"a": 1}
+    assert await new.load_state() == ({"a": 1}, None)
     with pytest.raises(TakenOverError):
         await old.save_state({"a": 2})
-    assert await new.load_state() == {"a": 1}
+    assert await new.load_state() == ({"a": 1}, None)
     await old.close()
     await new.close()
 
@@ -302,6 +313,24 @@ async def test_can_use_another_address_than_people_do(jolly_roger):
     assert await jr.list_puzzles() == []
     assert jr.puzzle_url("p1").startswith("https://public.example.com/hunts/")
     await jr.close()
+
+
+async def test_keeps_warning_after_a_restart(jolly_roger, open_page):
+    zoe = jolly_roger.headers_for()
+    page = await open_page(**SAVED)
+    state = await page.press("refresh", zoe)
+    state = await page.press("accept", zoe, plan_id=state["plan"]["id"])
+    state = await page.press("live", zoe, plan_id=state["plan"]["id"])
+    await page.close()
+    assert jolly_roger.states["hunt1"]["reasons"] == ["The scraper restarted."]
+
+    page = await open_page(**SAVED)
+    state = await page.press("refresh", zoe)
+    assert state["alerting"]
+    assert state["pause_reasons"] == ["The scraper restarted."]
+    state = await page.press("leave_off", zoe)
+    assert not state["alerting"]
+    assert state["pause_reasons"] == []
 
 
 async def test_hunts_are_separate(jolly_roger, open_page):

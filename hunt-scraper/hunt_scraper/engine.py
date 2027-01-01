@@ -6,6 +6,9 @@ to planning mode, without adding anything, as soon as something is unfamiliar.
 
 Everything we create is saved in batches, so that it can be undone. What we need
 to remember is kept in Jolly Roger, so that it survives replacing the server.
+
+Jolly Roger tells operators when live mode stops without anyone turning it off, so
+we report whenever that changes.
 """
 
 import asyncio
@@ -35,6 +38,8 @@ MAX_FAILED_CHECKS = 3
 MAX_FAILED_CREATES = 3
 # How long a create that we got no answer to might still go through
 PENDING_SECONDS = 600
+# How long to wait before trying again to tell Jolly Roger about live mode
+REPORT_RETRY_SECONDS = 10
 
 
 class UserError(Exception):
@@ -93,6 +98,43 @@ class Engine:
         self._loaded = False
         self._unsaved = False
 
+        # Whether Jolly Roger is telling people that live mode is paused
+        self.alerting = False
+        self._unreported: dict | None = None
+        self._report_lock = asyncio.Lock()
+        self._reported_at = 0.0
+        self._reports: set[asyncio.Task] = set()
+
+    # Telling people about live mode
+
+    def _report(self, mode: str, reasons: list[str] | None = None) -> None:
+        """Tells Jolly Roger whether live mode is on. Doesn't wait, or fail."""
+        status: dict = {"mode": mode}
+        if reasons is not None:
+            status["reasons"] = reasons
+        self.alerting = mode == "paused"
+        self._unreported = status
+        task = asyncio.ensure_future(self._send_report())
+        self._reports.add(task)
+        task.add_done_callback(self._reports.discard)
+
+    async def _send_report(self) -> None:
+        async with self._report_lock:
+            status = self._unreported
+            if status is None:
+                return
+            self._reported_at = time.monotonic()
+            try:
+                if self._loaded:  # if not, another scraper has taken over
+                    await self.jr.report_status(status)
+            except TakenOverError:
+                pass
+            except JollyRogerError as error:
+                log.warning("Couldn't report that live mode is %s: %s", status, error)
+                return  # run() tries again
+            if self._unreported is status:
+                self._unreported = None
+
     # Saved state
 
     async def _load(self) -> None:
@@ -102,11 +144,14 @@ class Engine:
         """
         if self._loaded:
             return
-        saved = await self.jr.load_state()
+        saved, paused_for = await self.jr.load_state()
         self._forget_client()  # the login may be different
         self.state = {**empty_state(), **saved}
         self._loaded = True
         self._unsaved = False
+        self._unreported = None
+        self.alerting = paused_for is not None
+        self.pause_reasons = paused_for or []
 
     async def _save(self) -> None:
         self._unsaved = True
@@ -131,6 +176,7 @@ class Engine:
         return {
             "mode": self.mode,
             "pause_reasons": self.pause_reasons,
+            "alerting": self.alerting,
             "plan": self.plan,
             "error": self.error,
             "checked_at": self.checked_at,
@@ -205,7 +251,7 @@ class Engine:
         if parts.scheme not in ("http", "https") or not parts.netloc:
             raise UserError("That isn't the address of a website.")
         self._stop = True
-        self.mode = PLANNING
+        self._leave_live(f"{changes.get('by') or 'Someone'} changed the settings.")
         async with self._lock:
             await self._load()
             self.pause_reasons = []
@@ -322,6 +368,8 @@ class Engine:
 
     def _pause(self, reasons: list[str]) -> None:
         log.warning("Pausing: %s", " ".join(reasons))
+        if self.mode == LIVE:
+            self._report("paused", reasons)
         self.mode = PLANNING
         self.pause_reasons = reasons
 
@@ -441,12 +489,30 @@ class Engine:
             self.pause_reasons = []
             self.failed_checks = 0
             self.mode = LIVE
+            self._report("live")
 
     async def pause(self) -> None:
         # Takes effect right away: a batch stops after the puzzle it's adding
         self._stop = True
+        if self.mode == LIVE:
+            self._report("off")
         self.mode = PLANNING
         self.pause_reasons = []
+
+    async def leave_off(self) -> None:
+        """Stops telling people that live mode is paused."""
+        async with self._lock:
+            await self._load()
+            if self.mode != LIVE:
+                self.pause_reasons = []
+                self._report("off")
+
+    def _leave_live(self, reason: str) -> None:
+        """For when what someone does turns live mode off, which others may not
+        expect. They know why, so this doesn't show them the reason."""
+        if self.mode == LIVE:
+            self._report("paused", [reason])
+        self.mode = PLANNING
 
     async def undo(self, batch_ids: list[str], by: str | None = None) -> dict:
         """Deletes what these batches created, and goes back to planning mode.
@@ -454,7 +520,7 @@ class Engine:
         Leaves puzzles that have an answer, since people have worked on them.
         """
         self._stop = True
-        self.mode = PLANNING
+        self._leave_live(f"{by or 'Someone'} undid some puzzles.")
         async with self._lock:
             self.pause_reasons = []
             counts = {"deleted": 0, "kept": 0, "failed": 0}
@@ -535,7 +601,9 @@ class Engine:
         """Applies the latest check, or pauses. Call with the lock held."""
         if self.error is not None:
             if self.failed_checks >= MAX_FAILED_CHECKS:
-                self._pause(["Couldn't read the puzzles. See the error below."])
+                # The last line has the message, if it's a traceback
+                problem = self.error.strip().splitlines()[-1]
+                self._pause([f"Couldn't read the puzzles: {problem}"])
             return
         reasons = planner.pause_reasons(self.plan, self.max_new)
         if reasons:
@@ -556,12 +624,20 @@ class Engine:
             ]
             if problems:
                 self._pause(problems)
+                return
+        if self.mode == LIVE:
+            self._report("live")
 
     async def run(self) -> None:
         """Checks the site on a timer when live, and whenever the parser changes."""
         await self.refresh()
         while True:
             await asyncio.sleep(min(1, self.poll_seconds))
+            if (
+                self._unreported is not None
+                and time.monotonic() - self._reported_at >= REPORT_RETRY_SECONDS
+            ):
+                await self._send_report()
             try:
                 if self._read_parser_mtime() != self.parser_mtime:
                     if self.mode == LIVE:
@@ -577,6 +653,10 @@ class Engine:
                 self._pause(["Something went wrong. See the terminal for details."])
 
     async def close(self) -> None:
+        if self.mode == LIVE:
+            # Or else it would take Jolly Roger a while to notice
+            self._pause(["The scraper restarted."])
+            await asyncio.wait(self._reports, timeout=5)
         if self._client is not None:
             await self._client.close()
         await self.jr.close()

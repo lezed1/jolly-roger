@@ -41,6 +41,7 @@ import "./puzzleForPuzzlePage";
 import "./puzzlesForHunt";
 import "./puzzlesForPuzzleList";
 import "./s3ImageBucketConfigured";
+import "./scraperPausesForSelf";
 import "./settingsAll";
 import "./settingsByName";
 import "./subscribersFetch";

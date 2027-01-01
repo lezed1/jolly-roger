@@ -38,6 +38,7 @@ import "./destroyPuzzle";
 import "./dismissBookmarkNotification";
 import "./dismissChatNotifications";
 import "./dismissPendingAnnouncement";
+import "./dismissScraperPause";
 import "./editChatMessage";
 import "./ensurePuzzleDocument";
 import "./generateUploadToken";

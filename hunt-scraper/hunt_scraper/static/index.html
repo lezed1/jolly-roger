@@ -541,9 +541,31 @@
 
         list(
           $("paused"),
-          "Live mode paused, and nothing was added. Review these, then go live again:",
+          state.pause_reasons.length
+            ? "Live mode paused, and nothing was added. Review these, then go live again:"
+            : "Live mode is still paused. Go live again when you're ready.",
           state.pause_reasons,
         );
+        if (state.alerting) {
+          show($("paused"), true);
+          $("paused").append(
+            h(
+              "div",
+              { className: "row" },
+              h(
+                "span",
+                { className: "muted small" },
+                "Jolly Roger shows operators a warning until then.",
+              ),
+              h("span", { className: "spacer" }),
+              h(
+                "button",
+                { type: "button", onclick: () => post("leave_off") },
+                "Leave it off",
+              ),
+            ),
+          );
+        }
         show($("error"), Boolean(state.error) && !state.settings.needed);
         $("error").replaceChildren(
           h("strong", {}, "The last check failed"),

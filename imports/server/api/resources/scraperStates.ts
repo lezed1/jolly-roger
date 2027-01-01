@@ -3,8 +3,9 @@ import bodyParser from "body-parser";
 import express from "express";
 import z from "zod";
 import { nonEmptyString } from "../../../lib/typedModel/customTypes";
-import { huntAction } from "../../access";
+import { scraperUser } from "../../access";
 import ScraperStates from "../../models/ScraperStates";
+import { pauseLiveScrapers } from "../../scraperPauses";
 import validatedHandler from "../validatedHandler";
 
 // Where the hunt scraper keeps its state. Besides an API key, these need the
@@ -18,15 +19,6 @@ const Credentials = { token: nonEmptyString, writer: nonEmptyString };
 // limit of 100 kB
 const parseBody = bodyParser.json({ limit: "10mb" });
 
-// The same as for opening the scraper
-const access = async (
-  user: Meteor.User | undefined,
-  params: { huntId: string },
-) => {
-  await huntAction("editPuzzles")(user, params);
-  return huntAction("deletePuzzles")(user, params);
-};
-
 // POST /hunts/:huntId/scraperState/load - get the state, and become the only one
 // that can save it
 scraperStates.post(
@@ -35,7 +27,7 @@ scraperStates.post(
   validatedHandler("POST /hunts/:huntId/scraperState/load", {
     params: HuntParams,
     body: z.strictObject(Credentials),
-    access,
+    access: scraperUser,
     async run({ params: { huntId }, body: { token, writer } }, _, res) {
       // Claim it before reading, so that nobody can save in between
       const claimed = await ScraperStates.updateAsync(
@@ -45,8 +37,13 @@ scraperStates.post(
       if (claimed === 0) {
         throw new Meteor.Error(403, "Wrong token");
       }
+      // A scraper never starts in live mode
+      await pauseLiveScrapers({ hunt: huntId }, "The scraper restarted.");
       const saved = await ScraperStates.findOneAsync({ hunt: huntId, token });
-      res.json({ state: saved?.state ?? null });
+      res.json({
+        state: saved?.state ?? null,
+        pauseReasons: saved?.pause?.reasons ?? null,
+      });
     },
   }),
 );
@@ -58,13 +55,60 @@ scraperStates.put(
   validatedHandler("PUT /hunts/:huntId/scraperState", {
     params: HuntParams,
     body: z.strictObject({ ...Credentials, state: nonEmptyString }),
-    access,
+    access: scraperUser,
     async run({ params: { huntId }, body: { token, writer, state } }, _, res) {
       const saved = await ScraperStates.updateAsync(
         { hunt: huntId, token, writer },
         { $set: { state } },
       );
       if (saved === 0) {
+        throw new Meteor.Error(409, "Another scraper has loaded this since");
+      }
+      res.json({});
+    },
+  }),
+);
+
+// PUT /hunts/:huntId/scraperState/status - say whether live mode is on. The
+// scraper repeats this after every check while it's on, so that we notice if it
+// stops (see imports/server/scraperPauses.ts).
+scraperStates.put(
+  "/:huntId/scraperState/status",
+  parseBody,
+  validatedHandler("PUT /hunts/:huntId/scraperState/status", {
+    params: HuntParams,
+    body: z.strictObject({
+      ...Credentials,
+      status: z.discriminatedUnion("mode", [
+        z.strictObject({ mode: z.literal("live") }),
+        z.strictObject({
+          mode: z.literal("paused"),
+          reasons: nonEmptyString.array(),
+        }),
+        z.strictObject({ mode: z.literal("off") }),
+      ]),
+    }),
+    access: scraperUser,
+    async run({ params: { huntId }, body: { token, writer, status } }, _, res) {
+      const now = new Date();
+      const updated = await ScraperStates.updateAsync(
+        { hunt: huntId, token, writer },
+        {
+          live: { $set: { liveAt: now }, $unset: { pause: 1 as const } },
+          paused: {
+            $set: {
+              pause: {
+                reasons: status.mode === "paused" ? status.reasons : [],
+                since: now,
+                dismissedBy: [],
+              },
+            },
+            $unset: { liveAt: 1 as const },
+          },
+          off: { $unset: { liveAt: 1 as const, pause: 1 as const } },
+        }[status.mode],
+      );
+      if (updated === 0) {
         throw new Meteor.Error(409, "Another scraper has loaded this since");
       }
       res.json({});

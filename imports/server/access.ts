@@ -111,6 +111,15 @@ export function huntAction(action: ConfigurableAction) {
   };
 }
 
+// The scraper can add and delete puzzles, so using it takes both permissions
+export async function scraperUser(
+  maybeUser: Meteor.User | undefined,
+  { huntId }: { huntId: string },
+) {
+  await huntAction("editPuzzles")(maybeUser, { huntId });
+  return huntAction("deletePuzzles")(maybeUser, { huntId });
+}
+
 export async function huntOwner(
   maybeUser: Meteor.User | undefined,
   { huntId }: { huntId: string },

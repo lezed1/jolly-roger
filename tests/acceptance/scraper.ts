@@ -1,11 +1,15 @@
 import http from "node:http";
 import { Accounts } from "meteor/accounts-base";
+import { DDP } from "meteor/ddp";
 import { Meteor } from "meteor/meteor";
 import { assert } from "chai";
 import APIKeys from "../../imports/lib/models/APIKeys";
 import Hunts from "../../imports/lib/models/Hunts";
 import MeteorUsers from "../../imports/lib/models/MeteorUsers";
+import scraperPausesForSelf from "../../imports/lib/publications/scraperPausesForSelf";
+import dismissScraperPause from "../../imports/methods/dismissScraperPause";
 import ScraperStates from "../../imports/server/models/ScraperStates";
+import { pauseSilentScrapers } from "../../imports/server/scraperPauses";
 import resetDatabase from "../lib/resetDatabase";
 import { USER_EMAIL, USER_PASSWORD } from "./lib";
 
@@ -189,11 +193,11 @@ describe("scraper", function () {
     it("comes back after a restart, even when it's large", async function () {
       const first = await load({ writer: "first" });
       assert.equal(first.status, 200);
-      assert.deepEqual(await first.json(), { state: null });
+      assert.deepEqual(await first.json(), { state: null, pauseReasons: null });
       const state = JSON.stringify({ history: "x".repeat(500_000) });
       assert.equal((await save({ writer: "first", state })).status, 200);
       const second = await load({ writer: "second" });
-      assert.deepEqual(await second.json(), { state });
+      assert.deepEqual(await second.json(), { state, pauseReasons: null });
     });
 
     it("only lets the scraper that loaded it last save it", async function () {
@@ -203,6 +207,117 @@ describe("scraper", function () {
       assert.equal((await save({ writer: "old", state: "old" })).status, 409);
       const saved = await ScraperStates.findOneAsync({ hunt: huntId });
       assert.equal(saved!.state, "new");
+    });
+
+    describe("live mode", function () {
+      const report = (status: Record<string, unknown>, writer = "ours") =>
+        call("PUT", "/status", { writer, status });
+      const saved = async () =>
+        (await ScraperStates.findOneAsync({ hunt: huntId }))!;
+      const reasons = ["There's a new round"];
+
+      beforeEach(async function () {
+        await load({ writer: "ours" });
+      });
+
+      it("keeps why it paused until it's live again or left off", async function () {
+        assert.equal((await report({ mode: "live" })).status, 200);
+        assert.isDefined((await saved()).liveAt);
+        await report({ mode: "paused", reasons });
+        let state = await saved();
+        assert.isUndefined(state.liveAt);
+        assert.deepEqual(state.pause!.reasons, reasons);
+        await report({ mode: "live" });
+        assert.isUndefined((await saved()).pause);
+
+        await report({ mode: "paused", reasons });
+        await report({ mode: "off" });
+        state = await saved();
+        assert.isUndefined(state.pause);
+        assert.isUndefined(state.liveAt);
+      });
+
+      it("counts as paused when the scraper goes silent", async function () {
+        const now = Date.now();
+        await report({ mode: "live" });
+        await pauseSilentScrapers(new Date(now + 4 * 60 * 1000));
+        assert.isUndefined((await saved()).pause);
+        await pauseSilentScrapers(new Date(now + 6 * 60 * 1000));
+        assert.match((await saved()).pause!.reasons[0]!, /may have stopped/);
+        // It was only slow
+        await report({ mode: "live" });
+        assert.isUndefined((await saved()).pause);
+      });
+
+      it("counts as paused when another scraper starts", async function () {
+        await report({ mode: "live" });
+        const response = await load({ writer: "new" });
+        assert.deepEqual((await response.json()).pauseReasons, [
+          "The scraper restarted.",
+        ]);
+        assert.equal((await report({ mode: "live" })).status, 409);
+      });
+
+      it("doesn't report a restart if it wasn't live", async function () {
+        const response = await load({ writer: "new" });
+        assert.isNull((await response.json()).pauseReasons);
+      });
+
+      it("only tells people who can use the scraper, until they close it", async function () {
+        const subscribe = async (user: string) => {
+          const published = new Map<string, any>();
+          const stops: (() => void)[] = [];
+          const sub = {
+            userId: user,
+            connection: null,
+            added: (_: string, id: string, fields: object) =>
+              published.set(id, { ...fields }),
+            changed: (_: string, id: string, fields: object) =>
+              published.set(id, { ...published.get(id), ...fields }),
+            removed: (_: string, id: string) => published.delete(id),
+            ready: () => undefined,
+            error: (error: unknown) => {
+              throw error;
+            },
+            onStop: (f: () => void) => stops.push(f),
+          };
+          await (Meteor as any).server.publish_handlers[
+            scraperPausesForSelf.name
+          ].call(sub);
+          stops.forEach((stop) => {
+            stop();
+          });
+          return [...published.values()];
+        };
+
+        await report({ mode: "paused", reasons });
+        const [row, ...others] = await subscribe(userId);
+        assert.isEmpty(others);
+        assert.hasAllKeys(row, ["hunt", "pause"]); // not the token or state
+        assert.hasAllKeys(row.pause, ["reasons", "since", "dismissed"]);
+        assert.isFalse(row.pause.dismissed);
+
+        const member = await Accounts.createUserAsync({
+          email: "member@example.com",
+          password: USER_PASSWORD,
+        });
+        await MeteorUsers.updateAsync(member, { $set: { hunts: [huntId] } });
+        assert.isEmpty(await subscribe(member));
+
+        const dismiss = (since: Date) =>
+          DDP._CurrentMethodInvocation.withValue({ userId }, () =>
+            (Meteor as any).server.method_handlers[
+              dismissScraperPause.name
+            ].call({ userId, unblock: () => undefined }, { huntId, since }),
+          );
+        await dismiss(new Date(0)); // an earlier one
+        assert.isFalse((await subscribe(userId))[0].pause.dismissed);
+        await dismiss(row.pause.since);
+        assert.isTrue((await subscribe(userId))[0].pause.dismissed);
+        // The next pause is news again
+        await report({ mode: "paused", reasons });
+        assert.isFalse((await subscribe(userId))[0].pause.dismissed);
+      });
     });
 
     it("needs the scraper's token besides an API key", async function () {

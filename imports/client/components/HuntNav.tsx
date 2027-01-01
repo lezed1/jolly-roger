@@ -14,8 +14,11 @@ import { NavLink, useParams } from "react-router";
 import styled, { css } from "styled-components";
 import Hunts from "../../lib/models/Hunts";
 import { userHasPermissionForAction } from "../../lib/permission_stubs";
+import scraperPausesForSelf from "../../lib/publications/scraperPausesForSelf";
 import { useMeteorUser } from "../hooks/useMeteorUser";
+import useTypedSubscribe from "../hooks/useTypedSubscribe";
 import openScraper from "../openScraper";
+import { ScraperPauses } from "../scraperPauses";
 import { mediaBreakpointDown } from "./styling/responsive";
 
 const JRLinkList = styled(Nav)`
@@ -140,6 +143,26 @@ const MenuIcon = styled(FontAwesomeIcon)`
   )}
 `;
 
+const MenuIconWithBadge = styled.span`
+  position: relative;
+  line-height: 1;
+`;
+
+const PausedBadge = styled.span`
+  position: absolute;
+  top: -2px;
+  left: calc(50% + 6px);
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: #dc3545;
+  color: white;
+  font-size: 11px;
+  font-weight: bold;
+  line-height: 14px;
+  text-align: center;
+`;
+
 const HuntNav = () => {
   const huntId = useParams<"huntId">().huntId!;
   const hunt = useTracker(() => Hunts.findOne(huntId), [huntId]);
@@ -147,6 +170,11 @@ const HuntNav = () => {
   const canUseScraper =
     userHasPermissionForAction(user, hunt, "editPuzzles") &&
     userHasPermissionForAction(user, hunt, "deletePuzzles");
+  useTypedSubscribe(canUseScraper ? scraperPausesForSelf : undefined);
+  const scraperPaused = useTracker(
+    () => canUseScraper && !!ScraperPauses.findOne({ hunt: huntId }),
+    [canUseScraper, huntId],
+  );
   const { t } = useTranslation();
 
   const onScraperClick = useCallback(
@@ -233,10 +261,17 @@ const HuntNav = () => {
           <StyledPuzzleListLinkAnchor
             to={`/scraper/${huntId}/`}
             target="_blank"
-            title={t("navigation.scraper", "Scraper")}
+            title={
+              scraperPaused
+                ? t("navigation.scraperPaused", "Scraper (live mode is paused)")
+                : t("navigation.scraper", "Scraper")
+            }
             onClick={onScraperClick}
           >
-            <MenuIcon icon={faRobot} />
+            <MenuIconWithBadge>
+              <MenuIcon icon={faRobot} />
+              {scraperPaused && <PausedBadge aria-hidden>!</PausedBadge>}
+            </MenuIconWithBadge>
             <StyledPuzzleListLinkLabel>
               {t("navigation.scraper", "Scraper")}
             </StyledPuzzleListLinkLabel>

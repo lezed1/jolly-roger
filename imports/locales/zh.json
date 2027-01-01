@@ -92,6 +92,11 @@
     "viewersContext": "{{count}}位观看者",
     "minimizeChat": "最小化聊天框",
     "restoreChat": "展开聊天框",
+    "mentions": {
+      "operator": "本活动的管理员",
+      "here": "正在看或正在解此题的所有人",
+      "puzzle": "解过或收藏过此题的所有人"
+    },
     "firehose": {
       "title": "聊天记录",
       "breadcrumbTitle": "聊天记录",

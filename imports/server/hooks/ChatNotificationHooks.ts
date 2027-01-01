@@ -10,6 +10,7 @@ import MeteorUsers from "../../lib/models/MeteorUsers";
 import nodeIsMention from "../../lib/nodeIsMention";
 import nodeIsRoleMention from "../../lib/nodeIsRoleMention";
 import { queryOperatorsForHunt } from "../../lib/permission_stubs";
+import { usersInterestedInPuzzle, usersOnPuzzle } from "../puzzleAudience";
 import type Hookset from "./Hookset";
 
 const ChatNotificationHooks: Hookset = {
@@ -68,6 +69,19 @@ const ChatNotificationHooks: Hookset = {
               if (userId !== sender) {
                 usersToNotify.add(userId);
               }
+            });
+          } else if (roleId === "here" || roleId === "puzzle") {
+            const audience = await (roleId === "here"
+              ? usersOnPuzzle(chatMessage.puzzle)
+              : usersInterestedInPuzzle(chatMessage.puzzle));
+            audience.delete(sender);
+            // Leave out anyone who has left the hunt since
+            const members = await MeteorUsers.find(
+              { _id: { $in: [...audience] }, hunts: chatMessage.hunt },
+              { projection: { _id: 1 } },
+            ).mapAsync((u) => u._id);
+            members.forEach((userId) => {
+              usersToNotify.add(userId);
             });
           } else {
             roleId satisfies never;

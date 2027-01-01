@@ -31,6 +31,7 @@ const EngagementRollups = new Model("jr_engagement_rollups", EngagementRollup);
 EngagementRollups.addIndex({ user: 1, puzzle: 1 }, { unique: true });
 EngagementRollups.addIndex({ user: 1, lastActivity: 1 });
 EngagementRollups.addIndex({ hunt: 1, lastActivity: 1 });
+EngagementRollups.addIndex({ puzzle: 1, lastActivity: 1 });
 export type EngagementRollupType = ModelType<typeof EngagementRollups>;
 
 export default EngagementRollups;

@@ -5,7 +5,8 @@ files:
   - imports/server/engagementRollup.ts
   - imports/server/interpretEngagement.ts
   - imports/server/publications/engagementForHunt.ts
-updated: 2026-12-27T16:47:21-08:00
+  - imports/server/puzzleAudience.ts
+updated: 2027-01-01T21:55:57+00:00
 ---
 
 # Engagement
@@ -82,3 +83,14 @@ few reasons:
   only cares about one puzzle would need everyone's sessions.
 - The records show whenever anyone switches windows, which is more than the rest
   of the hunt needs to see.
+
+## Mentions
+
+Chat messages can mention `@here`, which notifies everyone who has the puzzle
+open or is working on it, and `@puzzle`, which adds everyone who ever worked on
+it or bookmarked it. `puzzleAudience.ts` finds them when the message is sent.
+
+It uses `EngagementRollups`, but not `interpretEngagement`, since it's better to
+notify someone who isn't paying attention than to miss someone who is. So
+anyone with the puzzle open in any tab counts as here, and so does anyone with
+recent engagement, even if they don't have the puzzle open in Jolly Roger.

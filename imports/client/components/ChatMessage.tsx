@@ -5,6 +5,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import BSImage from "react-bootstrap/Image";
 import { useTranslation } from "react-i18next";
 import styled from "styled-components";
+import { roleMentionIncludes } from "../../lib/dingwordLogic";
 import type { ChatMessageContentType } from "../../lib/models/ChatMessages";
 import nodeIsImage from "../../lib/nodeIsImage";
 import nodeIsMention from "../../lib/nodeIsMention";
@@ -227,7 +228,7 @@ const ChatMessage = ({
         </MentionSpan>
       );
     } else if (nodeIsRoleMention(child)) {
-      const hasRole = roles.includes(child.roleId);
+      const hasRole = roleMentionIncludes(child.roleId, roles);
       return (
         <MentionSpan key={i} $isSelf={hasRole}>
           @{child.roleId}

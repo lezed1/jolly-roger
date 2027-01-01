@@ -14,6 +14,7 @@ import {
   useState,
 } from "react";
 import { createPortal } from "react-dom";
+import { useTranslation } from "react-i18next";
 import type {
   BaseEditor,
   Descendant,
@@ -40,6 +41,8 @@ import {
 import styled, { css } from "styled-components";
 import { formatDiscordName } from "../../lib/discord";
 import { indexedById, sortedBy } from "../../lib/listUtils";
+import type { MentionableRole } from "../../lib/models/ChatMessages";
+import { MentionableRoles } from "../../lib/models/ChatMessages";
 import Avatar from "./Avatar";
 
 // This implements a markdown-inspired input editor with live formatting preview
@@ -57,11 +60,9 @@ export type MentionElement = {
   userId: string; // user._id of the mentioned user
   children: CustomText[];
 };
-const AllRoles = ["operator"] as const;
-type AllRolesType = (typeof AllRoles)[number];
 export type RoleMentionElement = {
   type: "role-mention";
-  roleId: AllRolesType; // name of the mentioned role
+  roleId: MentionableRole; // name of the mentioned role
   children: CustomText[];
 };
 export type ImageStatus = "success" | "error" | "loading";
@@ -299,7 +300,7 @@ const insertMention = (editor: Editor, userId: string) => {
   Transforms.move(editor);
 };
 
-const insertRoleMention = (editor: Editor, roleId: AllRolesType) => {
+const insertRoleMention = (editor: Editor, roleId: MentionableRole) => {
   const roleMention: RoleMentionElement = {
     type: "role-mention",
     roleId,
@@ -337,6 +338,25 @@ const StyledAvatar = styled(Avatar)`
   flex: none;
 `;
 
+const StyledRoleDescription = styled(MatchCandidateDisplayName)`
+  margin-left: 0.5rem;
+  font-size: 0.8rem;
+  opacity: 0.75;
+`;
+
+const RoleDescription = ({ roleId }: { roleId: MentionableRole }) => {
+  const { t } = useTranslation();
+  const description = {
+    operator: t("chat.mentions.operator", "operators of this hunt"),
+    here: t("chat.mentions.here", "everyone on this puzzle now"),
+    puzzle: t(
+      "chat.mentions.puzzle",
+      "everyone who worked on or bookmarked this puzzle",
+    ),
+  }[roleId];
+  return <StyledRoleDescription>{description}</StyledRoleDescription>;
+};
+
 const MatchCandidate = ({
   mention,
   selected,
@@ -372,6 +392,7 @@ const MatchCandidate = ({
           onClick={onClick}
         >
           <strong>@{mention.roleId}</strong>
+          <RoleDescription roleId={mention.roleId} />
         </MatchCandidateRow>
       );
     default:
@@ -387,7 +408,7 @@ type MentionMatch =
     }
   | {
       type: "role-mention";
-      roleId: AllRolesType;
+      roleId: MentionableRole;
     };
 
 type AugmentedUser = Meteor.User & {
@@ -401,7 +422,7 @@ type AugmentedUser = Meteor.User & {
   startsDiscord: boolean;
 };
 
-function matchMentions(
+export function matchMentions(
   users: Meteor.User[],
   searchString: string,
 ): MentionMatch[] {
@@ -473,14 +494,20 @@ function matchMentions(
     };
   });
 
-  const roleMentions = AllRoles.filter((roleId) =>
+  const roleMentions = MentionableRoles.filter((roleId) =>
     roleId.startsWith(needle),
   ).map((roleId) => ({
     type: "role-mention" as const,
     roleId,
   }));
 
-  return [...userMentions, ...roleMentions];
+  // If someone typed all of a role's name, they probably mean the role, and not a
+  // user whose name or email happens to contain it
+  const [exactRoles, otherRoles] = [
+    roleMentions.filter(({ roleId }) => roleId === needle),
+    roleMentions.filter(({ roleId }) => roleId !== needle),
+  ];
+  return [...exactRoles, ...userMentions, ...otherRoles];
 }
 
 const StyledMessage = styled.p`

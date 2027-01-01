@@ -82,6 +82,24 @@ describe("partitionChatNotifications", () => {
     assert.deepEqual(dingwordGroups, []);
   });
 
+  it("treats a mention of everyone on a puzzle as a mention", () => {
+    const here = notification("here", "puzzleA", 1, [
+      { type: "role-mention", roleId: "here" },
+    ]);
+    const puzzle = notification("puzzle", "puzzleA", 2, [
+      { type: "role-mention", roleId: "puzzle" },
+    ]);
+
+    const { mentions, dingwordGroups } = partitionChatNotifications(
+      [here, puzzle],
+      SELF,
+      new Map(),
+    );
+
+    assert.deepEqual(mentions, [here, puzzle]);
+    assert.deepEqual(dingwordGroups, []);
+  });
+
   it("treats a role mention of an unheld role as a dingword match", () => {
     const n = notification("n", "puzzleA", 1, [
       { text: "cryptic " },

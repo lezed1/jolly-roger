@@ -12,7 +12,13 @@ const UserMentionBlock = z.object({
 });
 export type ChatMessageMentionNodeType = z.infer<typeof UserMentionBlock>;
 
-export const MentionableRoles = ["operator"] as const;
+// Groups of people that a message can mention. "operator" is everyone with that
+// role in the hunt. The others depend on the puzzle the message is in (see
+// imports/server/puzzleAudience.ts):
+// - "here" is everyone who has the puzzle open or is working on it
+// - "puzzle" adds everyone who ever worked on it or bookmarked it
+export const MentionableRoles = ["operator", "here", "puzzle"] as const;
+export type MentionableRole = (typeof MentionableRoles)[number];
 
 const RoleMentionBlock = z.object({
   type: z.literal("role-mention"),
@@ -55,7 +61,7 @@ export const ChatMessagePattern: Match.Pattern = {
       },
       {
         type: "role-mention",
-        roleId: "operator",
+        roleId: Match.OneOf(...MentionableRoles),
       },
       {
         type: "image",

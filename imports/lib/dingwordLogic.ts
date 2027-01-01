@@ -2,6 +2,7 @@ import type { Meteor } from "meteor/meteor";
 import type {
   ChatMessageContentType,
   ChatMessageType,
+  MentionableRole,
 } from "./models/ChatMessages";
 import nodeIsMention from "./nodeIsMention";
 import nodeIsRoleMention from "./nodeIsRoleMention";
@@ -122,6 +123,16 @@ export function dingwordWarning(dingword: string): DingwordWarning | undefined {
   return { type: "ignoresSymbols", matchesAs, exact: quoted };
 }
 
+// Whether to show a mention of a group as including someone with these roles.
+// Only the server knows who was on a puzzle when a message was sent, but anyone
+// who sees the message is in its chat or was notified about it, so we count them.
+export function roleMentionIncludes(
+  roleId: MentionableRole,
+  roles: string[],
+): boolean {
+  return roleId === "here" || roleId === "puzzle" || roles.includes(roleId);
+}
+
 export function contentMentionsUser(
   content: ChatMessageContentType | undefined,
   userId: string,
@@ -131,7 +142,7 @@ export function contentMentionsUser(
     if (nodeIsMention(child)) {
       return child.userId === userId;
     } else if (nodeIsRoleMention(child)) {
-      return roles.includes(child.roleId);
+      return roleMentionIncludes(child.roleId, roles);
     } else {
       return false;
     }

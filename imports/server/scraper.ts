@@ -12,6 +12,8 @@ import MeteorUsers from "../lib/models/MeteorUsers";
 import { primaryEmail } from "../lib/models/User";
 import { huntAction, loggedIn } from "./access";
 import expressAsyncWrapper from "./expressAsyncWrapper";
+import ignoringDuplicateKeyErrors from "./ignoringDuplicateKeyErrors";
+import ScraperStates from "./models/ScraperStates";
 import withLock from "./withLock";
 
 // Serves the hunt scraper (see hunt-scraper/README.md) at /scraper/:huntId/ to
@@ -26,7 +28,8 @@ import withLock from "./withLock";
 //
 // We also tell the scraper everything it needs to know about us, so that it
 // doesn't need configuring. That includes an API key of the person's, so it can
-// only do what they can, and its changes are recorded as theirs.
+// only do what they can, and its changes are recorded as theirs. It keeps what it
+// needs to remember with us (see imports/server/models/ScraperStates.ts).
 const SCRAPER_URL = "http://127.0.0.1:8765";
 const COOKIE = "jr_scraper";
 
@@ -58,6 +61,18 @@ async function apiKeyFor(user: Meteor.User): Promise<string> {
     await APIKeys.insertAsync({ user: user._id, key, createdBy: user._id });
     return key;
   });
+}
+
+async function stateTokenFor(huntId: string): Promise<string> {
+  const find = () =>
+    ScraperStates.findOneAsync({ hunt: huntId }, { projection: { token: 1 } });
+  const existing = await find();
+  if (existing) return existing.token;
+  // If several requests get here at once, they all use the first one's token
+  await ignoringDuplicateKeyErrors(() =>
+    ScraperStates.insertAsync({ hunt: huntId, token: Random.secret() }),
+  );
+  return (await find())!.token;
 }
 
 function getCookie(req: express.Request): string | undefined {
@@ -133,6 +148,7 @@ scraper.use(
     req.headers["x-jolly-roger-url"] = Meteor.absoluteUrl();
     req.headers["x-jolly-roger-api-key"] = await apiKeyFor(user);
     req.headers["x-jolly-roger-hunt"] = huntId;
+    req.headers["x-jolly-roger-state-token"] = await stateTokenFor(huntId);
     req.headers["x-jolly-roger-hunt-site"] = encodeURI(hunt.homepageUrl ?? "");
     req.headers["x-jolly-roger-user"] = encodeURIComponent(
       user.displayName ?? primaryEmail(user) ?? user._id,

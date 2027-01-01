@@ -1,4 +1,8 @@
 .env
+# Including editors' swap and backup files of it
+.env.*
+.env~
+!.env.example
 state/
 .venv/
 __pycache__/

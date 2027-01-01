@@ -5,6 +5,7 @@ import { assert } from "chai";
 import APIKeys from "../../imports/lib/models/APIKeys";
 import Hunts from "../../imports/lib/models/Hunts";
 import MeteorUsers from "../../imports/lib/models/MeteorUsers";
+import ScraperStates from "../../imports/server/models/ScraperStates";
 import resetDatabase from "../lib/resetDatabase";
 import { USER_EMAIL, USER_PASSWORD } from "./lib";
 
@@ -110,6 +111,7 @@ describe("scraper", function () {
         "Content-Type": "application/json",
         "X-Hunt-Scraper": "1",
         "X-Jolly-Roger-User": "someone-else",
+        "X-Jolly-Roger-State-Token": "made-up",
         "X-Jolly-Roger-Hunt-Site": "https://elsewhere.example.com",
       },
       body: '{"batch_ids":[]}',
@@ -126,6 +128,7 @@ describe("scraper", function () {
       decodeURIComponent(received.headers["x-jolly-roger-user"]),
       "Zoë",
     );
+    assert.notEqual(received.headers["x-jolly-roger-state-token"], "made-up");
     assert.notProperty(received.headers, "cookie");
     assert.notInclude(JSON.stringify(received), token);
   });
@@ -138,15 +141,87 @@ describe("scraper", function () {
     );
     const keys = await APIKeys.find({ user: userId }).fetchAsync();
     assert.lengthOf(keys, 1);
+    const states = await ScraperStates.find({ hunt: huntId }).fetchAsync();
+    assert.lengthOf(states, 1);
     for (const response of responses) {
       const received = (await response.json()).headers;
       assert.equal(received["x-jolly-roger-url"], Meteor.absoluteUrl());
       assert.equal(received["x-jolly-roger-api-key"], keys[0]!.key);
+      assert.equal(received["x-jolly-roger-state-token"], states[0]!.token);
       assert.equal(
         received["x-jolly-roger-hunt-site"],
         "https://example.com/hunt",
       );
     }
+  });
+
+  describe("saved state", function () {
+    let apiKey: string;
+    let stateToken: string;
+
+    const call = (
+      method: string,
+      path: string,
+      body: Record<string, unknown>,
+      hunt = huntId,
+    ) =>
+      fetch(Meteor.absoluteUrl(`api/hunts/${hunt}/scraperState${path}`), {
+        method,
+        headers: {
+          Authorization: `Bearer ${apiKey}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ token: stateToken, ...body }),
+      });
+    const load = (body: Record<string, unknown>) => call("POST", "/load", body);
+    const save = (body: Record<string, unknown>) => call("PUT", "", body);
+
+    beforeEach(async function () {
+      await startScraper();
+      const response = await request(`${huntId}/`, {
+        headers: { Cookie: await logInForCookie() },
+      });
+      const { headers } = await response.json();
+      apiKey = headers["x-jolly-roger-api-key"];
+      stateToken = headers["x-jolly-roger-state-token"];
+    });
+
+    it("comes back after a restart, even when it's large", async function () {
+      const first = await load({ writer: "first" });
+      assert.equal(first.status, 200);
+      assert.deepEqual(await first.json(), { state: null });
+      const state = JSON.stringify({ history: "x".repeat(500_000) });
+      assert.equal((await save({ writer: "first", state })).status, 200);
+      const second = await load({ writer: "second" });
+      assert.deepEqual(await second.json(), { state });
+    });
+
+    it("only lets the scraper that loaded it last save it", async function () {
+      await load({ writer: "old" });
+      await load({ writer: "new" });
+      assert.equal((await save({ writer: "new", state: "new" })).status, 200);
+      assert.equal((await save({ writer: "old", state: "old" })).status, 409);
+      const saved = await ScraperStates.findOneAsync({ hunt: huntId });
+      assert.equal(saved!.state, "new");
+    });
+
+    it("needs the scraper's token besides an API key", async function () {
+      await load({ writer: "ours" });
+      await save({ writer: "ours", state: "secret" });
+      const wrong = await load({ writer: "ours", token: "wrong" });
+      assert.equal(wrong.status, 403);
+      assert.notInclude(await wrong.text(), "secret");
+      assert.equal(
+        (await save({ writer: "ours", token: "wrong", state: "x" })).status,
+        409,
+      );
+    });
+
+    it("turns away people who can't edit puzzles", async function () {
+      await MeteorUsers.updateAsync(userId, { $unset: { roles: 1 } });
+      assert.equal((await load({ writer: "ours" })).status, 401);
+      assert.equal((await save({ writer: "ours", state: "x" })).status, 401);
+    });
   });
 
   it("adds the trailing slash that relative links need", async function () {

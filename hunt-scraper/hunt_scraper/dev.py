@@ -163,7 +163,7 @@ def main():
         f"\nSign in as {EMAIL} with the password {PASSWORD}, then click Scraper.\n",
         flush=True,
     )
-    server.main(announce=False)
+    server.main(announce=False, api_url=JOLLY_ROGER)
 
 
 if __name__ == "__main__":

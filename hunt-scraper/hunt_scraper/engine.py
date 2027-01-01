@@ -4,11 +4,11 @@ In planning mode nothing changes in Jolly Roger until someone accepts the
 proposal on the page. In live mode we add new puzzles as they appear, and go back
 to planning mode, without adding anything, as soon as something is unfamiliar.
 
-Everything we create is saved in batches, so that it can be undone.
+Everything we create is saved in batches, so that it can be undone. What we need
+to remember is kept in Jolly Roger, so that it survives replacing the server.
 """
 
 import asyncio
-import json
 import logging
 import os
 import time
@@ -21,7 +21,7 @@ import aiohttp
 
 from . import parser, planner
 from .client import BaseClient
-from .jolly_roger import JollyRogerError
+from .jolly_roger import JollyRogerError, TakenOverError
 from .types import AuthError, Hunt, ParseError
 
 log = logging.getLogger(__name__)
@@ -60,7 +60,6 @@ class Engine:
         jolly_roger,
         *,
         defaults: dict | None = None,
-        state_path: Path | None,
         poll_seconds: float = 60,
         max_new: int = 5,
         parser_module=parser,
@@ -70,7 +69,6 @@ class Engine:
         self._hunt_site = None  # what Jolly Roger says it is
         self._client: BaseClient | None = None
         self.jr = jolly_roger
-        self.state_path = state_path
         self.poll_seconds = poll_seconds
         self.max_new = max_new
         self.parser = parser_module
@@ -92,23 +90,42 @@ class Engine:
         self._stop = False  # set to interrupt a batch that's being added
 
         self.state = empty_state()
-        if state_path and state_path.exists():
-            self.state.update(json.loads(state_path.read_text(encoding="utf-8")))
+        self._loaded = False
+        self._unsaved = False
 
     # Saved state
 
-    def _save(self) -> None:
-        if self.state_path is None:
+    async def _load(self) -> None:
+        """Gets our saved state, unless we have it. Call with the lock held.
+
+        Nothing may use or change the state before this, or we'd lose what's saved.
+        """
+        if self._loaded:
             return
-        self.state_path.parent.mkdir(parents=True, exist_ok=True)
-        temporary = self.state_path.with_suffix(".tmp")
-        # Only for us, since the hunt site's password is in it
-        temporary.touch(mode=0o600)
-        with temporary.open("w", encoding="utf-8") as file:
-            json.dump(self.state, file, indent=1)
-            file.flush()
-            os.fsync(file.fileno())
-        temporary.replace(self.state_path)
+        saved = await self.jr.load_state()
+        self._forget_client()  # the login may be different
+        self.state = {**empty_state(), **saved}
+        self._loaded = True
+        self._unsaved = False
+
+    async def _save(self) -> None:
+        self._unsaved = True
+        try:
+            await self.jr.save_state(self.state)
+        except TakenOverError as error:
+            # What we have is out of date. Loading it again would take over from
+            # the other one, so leave that until someone uses this one.
+            self._loaded = False
+            self._pause([str(error)])
+            raise
+        self._unsaved = False
+
+    async def _try_to_save(self) -> None:
+        """For when there's no turning back. The next check tries again."""
+        try:
+            await self._save()
+        except JollyRogerError as error:
+            log.warning("Couldn't save: %s", error)
 
     def snapshot(self) -> dict:
         return {
@@ -125,7 +142,7 @@ class Engine:
                 "username": self.settings["username"],
                 "has_password": bool(self.settings["password"]),
                 "post_hunt_mode": self.settings["post_hunt_mode"],
-                "needed": not self.settings["ready"],
+                "needed": self._loaded and not self.settings["ready"],
             },
             "jolly_roger": self.jr.url,
             "hunt_id": self.jr.hunt_id,
@@ -166,10 +183,13 @@ class Engine:
             "ready": bool(url and (login or saved_pages)),
         }
 
-    def connect(self, *, url: str, api_key: str, hunt_site: str | None) -> None:
+    def connect(
+        self, *, url: str, api_key: str, state_token: str, hunt_site: str | None
+    ) -> None:
         """Takes what Jolly Roger tells us each time that it passes on a request."""
         self.jr.url = url.rstrip("/")
         self.jr.api_key = api_key
+        self.jr.state_token = state_token
         before = self.settings["url"]
         self._hunt_site = hunt_site
         if self.settings["url"] != before and self._client is not None:
@@ -187,6 +207,7 @@ class Engine:
         self._stop = True
         self.mode = PLANNING
         async with self._lock:
+            await self._load()
             self.pause_reasons = []
             current = self.settings
             saved = self.state["settings"]
@@ -201,8 +222,8 @@ class Engine:
                 login_host=parts.netloc,
                 post_hunt_mode=bool(changes.get("post_hunt_mode")),
             )
-            self._save()
             self._forget_client()
+            await self._save()
             await self._check()
 
     def _forget_client(self) -> None:
@@ -234,6 +255,9 @@ class Engine:
                 code = compile(file.read_text(encoding="utf-8"), file, "exec")
                 exec(code, self.parser.__dict__)  # noqa: S102
                 self._parser_changed = False
+            await self._load()
+            if self._unsaved:
+                await self._save()
             settings = self.settings
             if not settings["ready"]:
                 raise AuthError("Enter your team's login for the hunt site.")
@@ -248,7 +272,7 @@ class Engine:
             if self._client is not client:
                 raise ParseError("The hunt site's address just changed.")
             self._hunt, self._root = hunt, client.root
-            self._settle_pending()
+            await self._settle_pending()
             self._replan()
             self.error = None
             self.failed_checks = 0
@@ -273,7 +297,7 @@ class Engine:
             self._hunt, self._jr_puzzles, self.state, self._root
         )
 
-    def _settle_pending(self) -> None:
+    async def _settle_pending(self) -> None:
         """Finds out what became of puzzles we never got an answer about.
 
         That's when a request timed out, or we stopped halfway through a batch.
@@ -294,7 +318,7 @@ class Engine:
                         item["status"] = "failed"
                     changed = True
         if changed:
-            self._save()
+            await self._save()
 
     def _pause(self, reasons: list[str]) -> None:
         log.warning("Pausing: %s", " ".join(reasons))
@@ -334,7 +358,12 @@ class Engine:
                 }
                 batch["items"].append(item)
                 # Saved before we ask, so that we can undo it whatever happens
-                self._save()
+                try:
+                    await self._save()
+                except JollyRogerError as error:
+                    item["status"] = "failed"
+                    item["error"] = str(error)
+                    break
                 try:
                     item["id"] = await self.jr.create_puzzle(
                         title=puzzle["title"], url=puzzle["link"], tags=puzzle["tags"]
@@ -354,27 +383,29 @@ class Engine:
                         break
         finally:
             self.activity = None
-            self._save()
+            await self._try_to_save()
         return batch
 
-    def _approve(self, plan: dict) -> None:
+    async def _approve(self, plan: dict) -> None:
         """Remembers what someone has looked at, so that live mode won't ask."""
         for round_ in plan["rounds"]:
             if round_["slug"]:
                 self.state["approved_rounds"][round_["slug"]] = round_["name"]
         accepted = set(self.state["accepted"]) | {i["key"] for i in plan["issues"]}
         self.state["accepted"] = sorted(accepted)
-        self._remember(plan, replace=True)
+        await self._remember(plan, replace=True)
 
-    def _remember(self, plan: dict, *, replace=False) -> None:
+    async def _remember(self, plan: dict, *, replace=False) -> None:
         seen = {
             p["key"]: p["title"]
             for r in plan["rounds"]
             for p in r["puzzles"]
             if p["status"] != planner.LOCKED
         }
-        self.state["known"] = seen if replace else {**self.state["known"], **seen}
-        self._save()
+        known = seen if replace else {**self.state["known"], **seen}
+        if known != self.state["known"] or replace:
+            self.state["known"] = known
+            await self._save()
 
     def _reviewed_plan(self, plan_id: str) -> dict:
         if self.plan is None:
@@ -396,7 +427,7 @@ class Engine:
         async with self._lock:
             plan = self._reviewed_plan(plan_id)
             await self._create(plan, "accepted", by)
-            self._approve(plan)
+            await self._approve(plan)
             self.pause_reasons = []
             await self._check()
 
@@ -405,7 +436,7 @@ class Engine:
             plan = self._reviewed_plan(plan_id)
             if plan["new_count"]:
                 raise UserError("Add or uncheck the new puzzles before going live.")
-            self._approve(plan)
+            await self._approve(plan)
             self._replan()
             self.pause_reasons = []
             self.failed_checks = 0
@@ -428,8 +459,9 @@ class Engine:
             self.pause_reasons = []
             counts = {"deleted": 0, "kept": 0, "failed": 0}
             try:
+                await self._load()
                 self._jr_puzzles = await self.jr.list_puzzles()
-                self._settle_pending()
+                await self._settle_pending()
                 current = {p["_id"]: p for p in self._jr_puzzles}
                 batches = [b for b in self.state["batches"] if b["id"] in batch_ids]
                 items = [
@@ -455,7 +487,7 @@ class Engine:
                     item["undone_by"] = by
                     item.pop("error", None)
                     counts["deleted"] += 1
-                    self._save()
+                    await self._try_to_save()
                 # A round that we had to undo needs another look
                 for batch in batches:
                     for slug in batch["rounds"]:
@@ -464,22 +496,24 @@ class Engine:
                 raise UserError(f"Nothing was undone. {error}") from error
             finally:
                 self.activity = None
-                self._save()
+            await self._try_to_save()
             await self._check()
             return counts
 
     async def set_round_tag(self, slug: str, tag: str) -> None:
         async with self._lock:
+            await self._load()
             tag = tag.strip().removeprefix("group:").strip()
             if tag and tag != slug:
                 self.state["round_tags"][slug] = tag
             else:
                 self.state["round_tags"].pop(slug, None)
-            self._edited()
+            await self._edited()
 
     async def set_puzzle(self, key: str, changes: dict) -> None:
         """`changes` can have title, tags and skip. None goes back to the default."""
         async with self._lock:
+            await self._load()
             override = self.state["puzzle_overrides"].setdefault(key, {})
             for name, value in changes.items():
                 if value is None:
@@ -488,10 +522,10 @@ class Engine:
                     override[name] = value
             if not override:
                 del self.state["puzzle_overrides"][key]
-            self._edited()
+            await self._edited()
 
-    def _edited(self) -> None:
-        self._save()
+    async def _edited(self) -> None:
+        await self._save()
         if self._hunt is not None and self.error is None:
             self._replan()
 
@@ -508,7 +542,11 @@ class Engine:
             self._pause(reasons)
             return
         batch = await self._create(self.plan, "live")
-        self._remember(self.plan)
+        try:
+            await self._remember(self.plan)
+        except JollyRogerError as error:
+            self._pause([str(error)])
+            return
         if batch:
             await self._check()
             problems = [

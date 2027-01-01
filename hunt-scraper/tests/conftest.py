@@ -46,15 +46,14 @@ def jr():
 
 
 @pytest.fixture
-def make_engine(site, jr, tmp_path):
+def make_engine(site, jr):
     def make(**kwargs):
-        options = {"state_path": tmp_path / "state.json", **kwargs}
         defaults = {"url": ROOT, "saved_pages": "yes"}
         return Engine(
             lambda _: SavedPagesClient(ROOT, site.path),
             jr,
             defaults=defaults,
-            **options,
+            **kwargs,
         )
 
     return make

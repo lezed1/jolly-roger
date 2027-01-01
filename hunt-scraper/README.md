@@ -67,7 +67,8 @@ unlock.
 
 - To get the newest Jolly Roger, run `docker compose pull`.
 - To try your own changes to Jolly Roger, build its image first, which takes a
-  while: `docker build -t ghcr.io/lezed1/jolly-roger:latest ..`
+  while, and doesn't start without the commit:
+  `docker build --build-arg METEOR_GIT_COMMIT_HASH=$(git rev-parse HEAD) -t ghcr.io/lezed1/jolly-roger:latest ..`
 - To start over with an empty database, run `docker compose down --volumes`.
 - Puzzles don't get spreadsheets, since there's no Google account connected.
 
@@ -77,9 +78,11 @@ Pushing changes in this directory to `main` publishes a new image, which Watchto
 puts on the server within a minute, without touching Jolly Roger. That puts every
 hunt's scraper in planning mode, so go live again.
 
-The hunt site's login and the undo history are in `/var/lib/hunt-scraper` on the
-server. If the server is replaced, you need to enter the login again, and can't undo
-earlier changes from the scraper anymore.
+The hunt site's login, the undo history and everything else that it remembers are in
+Jolly Roger's database, so they survive replacing the server. Nobody can get the
+password back out through Jolly Roger's API: that takes a token that only the scraper
+gets. If two scrapers run at once, such as while the server is being replaced, the one
+that was used first stops and says so, and only the newer one can save.
 
 The scraper has no login of its own, so leave it on its default address, where
 nothing outside the machine can reach it.

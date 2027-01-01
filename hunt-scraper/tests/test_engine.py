@@ -6,7 +6,7 @@ import pytest
 
 from hunt_scraper import parser
 from hunt_scraper.engine import UserError
-from hunt_scraper.jolly_roger import JollyRogerError
+from hunt_scraper.jolly_roger import JollyRogerError, TakenOverError
 
 from .conftest import ROOT
 
@@ -218,6 +218,102 @@ async def test_history_survives_a_restart(live, make_engine, jr):
     assert engine.plan["new_count"] == 0
     await engine.undo([engine.state["batches"][0]["id"]])
     assert jr.puzzles == {}
+
+
+async def test_waits_for_the_saved_state(live, make_engine, jr, monkeypatch):
+    """Or else we'd save an empty one over it."""
+    load, before = jr.load_state, jr._state
+
+    async def down():
+        raise JollyRogerError("down")
+
+    monkeypatch.setattr(jr, "load_state", down)
+    engine = make_engine()
+    await engine.refresh()
+    assert engine.error == "down"
+    assert not engine.snapshot()["settings"]["needed"]
+    with pytest.raises(JollyRogerError):
+        await engine.set_round_tag("scrapyard", "yard")
+    with pytest.raises(JollyRogerError):
+        await engine.set_puzzle(key("misprints"), {"skip": True})
+    with pytest.raises(JollyRogerError):
+        await engine.set_settings({"url": ROOT, "username": "x", "password": "y"})
+    with pytest.raises(UserError, match="Nothing was undone"):
+        await engine.undo([live.state["batches"][0]["id"]])
+    assert jr._state == before
+    assert len(jr.puzzles) == 7
+
+    monkeypatch.setattr(jr, "load_state", load)
+    await engine.refresh()
+    assert engine.error is None
+    assert len(engine.state["batches"]) == 1
+
+
+async def test_adds_nothing_that_it_cannot_save(make_engine, jr, monkeypatch):
+    engine = make_engine()
+    await engine.refresh()
+    save = jr.save_state
+
+    async def down(_):
+        raise JollyRogerError("down")
+
+    monkeypatch.setattr(jr, "save_state", down)
+    with pytest.raises(JollyRogerError):
+        await engine.accept(engine.plan["id"])
+    assert jr.puzzles == {}
+    await engine.refresh()
+    assert engine.error == "down"
+
+    monkeypatch.setattr(jr, "save_state", save)
+    await engine.refresh()
+    assert engine.error is None
+    await engine.accept(engine.plan["id"])
+    assert len(jr.puzzles) == 7
+
+
+async def test_undo_covers_what_was_added_before_saving_failed(
+    live, site, jr, monkeypatch
+):
+    save, create = jr.save_state, jr.create_puzzle
+
+    async def down(_):
+        raise JollyRogerError("down")
+
+    async def create_then_break(**kwargs):
+        monkeypatch.setattr(jr, "save_state", down)
+        return await create(**kwargs)
+
+    monkeypatch.setattr(jr, "create_puzzle", create_then_break)
+    site.add_scrapyard_puzzles("one", "two")
+    await live.refresh()
+    assert len(jr.puzzles) == 8
+    assert live.mode == "planning"
+    assert live.pause_reasons == ["down"]
+
+    monkeypatch.setattr(jr, "save_state", save)
+    await live.undo([live.state["batches"][-1]["id"]])
+    assert len(jr.puzzles) == 7
+
+
+async def test_an_old_scraper_gives_way_to_a_new_one(live, site, jr, monkeypatch):
+    save, before = jr.save_state, jr._state
+
+    async def taken_over(_):
+        raise TakenOverError("taken over", 409)
+
+    monkeypatch.setattr(jr, "save_state", taken_over)
+    site.add_scrapyard_puzzles("one")
+    await live.refresh()
+    assert live.mode == "planning"
+    assert "taken over" in live.pause_reasons[0]
+    assert len(jr.puzzles) == 7
+    assert jr._state == before
+
+    # Using it again starts from what's saved
+    monkeypatch.setattr(jr, "save_state", save)
+    await live.refresh()
+    assert len(live.state["batches"]) == 1
+    assert live.plan["new_count"] == 1
 
 
 async def test_edits_to_the_parser_take_effect(make_engine, tmp_path):

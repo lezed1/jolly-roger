@@ -18,7 +18,7 @@ RUN uv sync --frozen --no-dev --no-editable
 FROM ghcr.io/astral-sh/uv:python3.13-trixie-slim
 COPY --from=build /venv /venv
 ENV PATH="/venv/bin:$PATH" PYTHONUNBUFFERED=1
-# Holds .env and the undo history, so mount a directory here to keep them
+# Where to put an .env, if you need one. Everything else is kept in Jolly Roger.
 WORKDIR /data
 VOLUME /data
 CMD ["hunt-scraper"]

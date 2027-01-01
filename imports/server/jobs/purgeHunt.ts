@@ -62,6 +62,7 @@ import DriveActivityLatests from "../models/DriveActivityLatests";
 import HuntFolders from "../models/HuntFolders";
 import LatestDeploymentTimestamps from "../models/LatestDeploymentTimestamps";
 import Locks from "../models/Locks";
+import ScraperStates from "../models/ScraperStates";
 import Subscribers from "../models/Subscribers";
 import UploadTokens from "../models/UploadTokens";
 import defineJob from "./framework/defineJob";
@@ -90,6 +91,7 @@ const COLLECTIONS_TO_PURGE = [
   BookmarkNotifications,
   Bookmarks,
   Tags,
+  ScraperStates,
 ];
 
 // In the fullness of time, it would be nice if we only had to list models

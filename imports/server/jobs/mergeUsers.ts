@@ -67,6 +67,7 @@ import DriveActivityLatests from "../models/DriveActivityLatests";
 import HuntFolders from "../models/HuntFolders";
 import LatestDeploymentTimestamps from "../models/LatestDeploymentTimestamps";
 import Locks from "../models/Locks";
+import ScraperStates from "../models/ScraperStates";
 import Subscribers from "../models/Subscribers";
 import UploadTokens from "../models/UploadTokens";
 import defineJob from "./framework/defineJob";
@@ -123,6 +124,7 @@ const MODELS_EXPLICITLY_SKIPPED = [
   Locks,
   MonitorConnectAcks,
   MonitorConnectRequests,
+  ScraperStates,
   Servers,
 ];
 

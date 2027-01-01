@@ -14,10 +14,9 @@ from aiohttp import web
 
 from .client import SavedPagesClient, SiteClient
 from .engine import Engine, UserError
-from .jolly_roger import JollyRoger, PreviewJollyRoger
+from .jolly_roger import JollyRoger, JollyRogerError, PreviewJollyRoger
 
 HERE = Path(__file__).parent
-STATE = Path("state")
 
 
 def make_client(settings: dict):
@@ -37,9 +36,9 @@ class Scrapers:
     There's no need to start them sooner, since they'd be in planning mode.
     """
 
-    def __init__(self, defaults: dict, *, state: Path = STATE, **options):
+    def __init__(self, defaults: dict, *, api_url: str | None = None, **options):
         self.defaults = defaults
-        self.state = state
+        self.api_url = api_url
         self.options = options
         self.engines: dict[str, Engine] = {}
         self._tasks = []
@@ -52,27 +51,28 @@ class Scrapers:
         """
         hunt_id = request.headers.get("X-Jolly-Roger-Hunt")
         if hunt_id is None:
-            return self._engine("preview", PreviewJollyRoger, None)
+            return self._engine("preview", PreviewJollyRoger)
         if not re.fullmatch(r"[A-Za-z0-9]+", hunt_id):
             raise web.HTTPBadRequest(text="Bad hunt id")
         url = request.headers["X-Jolly-Roger-Url"]
         api_key = request.headers["X-Jolly-Roger-Api-Key"]
+        state_token = request.headers.get("X-Jolly-Roger-State-Token", "")
         engine = self._engine(
             f"hunt:{hunt_id}",
-            lambda: JollyRoger(url, api_key, hunt_id),
-            self.state / f"{hunt_id}.json",
+            lambda: JollyRoger(url, api_key, hunt_id, state_token, self.api_url),
         )
         hunt_site = request.headers.get("X-Jolly-Roger-Hunt-Site") or None
-        engine.connect(url=url, api_key=api_key, hunt_site=hunt_site)
+        engine.connect(
+            url=url, api_key=api_key, state_token=state_token, hunt_site=hunt_site
+        )
         return engine
 
-    def _engine(self, name, make_jolly_roger, state_path) -> Engine:
+    def _engine(self, name, make_jolly_roger) -> Engine:
         if name not in self.engines:
             engine = self.engines[name] = Engine(
                 make_client,
                 make_jolly_roger(),
                 defaults=self.defaults,
-                state_path=state_path,
                 **self.options,
             )
             self._tasks.append(asyncio.create_task(engine.run()))
@@ -127,7 +127,7 @@ def action(run):
         try:
             # Finish what we started even if the person closes the page
             result = await asyncio.shield(run(engine, {**body, "by": who(request)}))
-        except UserError as error:
+        except (UserError, JollyRogerError) as error:
             return web.json_response({"error": str(error)}, status=409)
         return web.json_response({**engine.snapshot(), "result": result})
 
@@ -185,7 +185,7 @@ def defaults_from(env: dict) -> dict:
     }
 
 
-def main(*, announce=True):
+def main(*, announce=True, api_url: str | None = None):
     args = argparse.ArgumentParser(description=__doc__)
     args.add_argument("--port", type=int, default=8765)
     args.add_argument("--host", default="127.0.0.1", help="address to listen on")
@@ -206,6 +206,7 @@ def main(*, announce=True):
     env = read_env(Path(".env"))
     scrapers = Scrapers(
         defaults_from(env),
+        api_url=api_url,
         poll_seconds=max(10, float(env.get("POLL_SECONDS") or 60)),
         max_new=int(env.get("MAX_NEW_PUZZLES") or 5),
     )

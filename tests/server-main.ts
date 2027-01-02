@@ -51,6 +51,7 @@ import "./unit/imports/server/publishJoinedQuery";
 import "./unit/imports/server/retrieveOAuthCredential";
 import "./unit/imports/server/SoftDeletedModel";
 import "./unit/imports/server/validateSchema";
+import "./unit/imports/server/withLock";
 import "./unit/imports/server/mergeUsers";
 
 import "./acceptance/api";

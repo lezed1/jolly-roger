@@ -42,8 +42,10 @@ export default async function withLock<T>(
     let handle: Meteor.LiveQueryHandle | undefined;
     let lock: string | undefined;
     let timeoutHandle: number | undefined;
+    let doneWatching = false;
 
     const cleanupWatches = () => {
+      doneWatching = true;
       if (handle) {
         handle.stop();
         handle = undefined;
@@ -58,6 +60,7 @@ export default async function withLock<T>(
 
       // Setup the watch now so we don't race between when we check
       // for the lock and when we wait for preemption
+      const watching = Promise.withResolvers<void>();
       const removed = new Promise<undefined>((resolve, reject) => {
         cursor
           .observeChangesAsync({
@@ -66,7 +69,12 @@ export default async function withLock<T>(
             },
           })
           .then((handleThunk) => {
-            handle = handleThunk;
+            if (doneWatching) {
+              handleThunk.stop();
+            } else {
+              handle = handleThunk;
+            }
+            watching.resolve();
           })
           .catch(reject);
       });
@@ -80,6 +88,10 @@ export default async function withLock<T>(
       // Lock is held, so wait until we can preempt
       const timedOut = new Promise<LockType | undefined>((resolve) => {
         const waitForDeadline = async () => {
+          // If we looked before the watch was ready, the lock could be released
+          // in between. We wouldn't hear about that, and would wait for the
+          // whole timeout.
+          await watching.promise;
           const otherLock = (await cursor.fetchAsync())[0];
           if (!otherLock) {
             // Lock was deleted, so removed promise will resolve

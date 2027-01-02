@@ -12,6 +12,7 @@ import getTeamName from "./getTeamName";
 import GoogleClient from "./googleClientRefresher";
 import ignoringDuplicateKeyErrors from "./ignoringDuplicateKeyErrors";
 import HuntFolders from "./models/HuntFolders";
+import stopwatch from "./stopwatch";
 import withLock from "./withLock";
 
 async function checkClientOk() {
@@ -61,6 +62,7 @@ async function createDocument(
   const mimeType = GdriveMimeTypes[type];
   const parents = parentId ? [parentId] : undefined;
 
+  const timer = stopwatch();
   const file = await (template
     ? GoogleClient.drive.files.copy({
         fileId: template.value.id,
@@ -71,6 +73,7 @@ async function createDocument(
       }));
 
   const fileId = file.data.id!;
+  timer.lap(template ? "copyMs" : "createMs");
 
   const operationPromises: Promise<any>[] = [];
 
@@ -106,6 +109,8 @@ async function createDocument(
   );
 
   await Promise.all(operationPromises);
+  timer.lap("shareMs");
+  Logger.info("Created a Google Drive file", { type, ...timer.times() });
 
   return fileId;
 }

@@ -1,5 +1,6 @@
 import Logger from "../Logger";
 import Tags from "../lib/models/Tags";
+import withLock from "./withLock";
 
 export default async function getOrCreateTagByName(
   huntId: string,
@@ -10,8 +11,13 @@ export default async function getOrCreateTagByName(
     return existingTag._id;
   }
 
-  Logger.info("Creating a new tag", { hunt: huntId, name });
-  const newTagId = await Tags.insertAsync({ hunt: huntId, name });
+  // Several puzzles that need the same new tag can be added at the same time
+  const newTagId = await withLock(`hunts:${huntId}:tag:${name}`, async () => {
+    const added = await Tags.findOneAsync({ hunt: huntId, name });
+    if (added) return added._id;
+    Logger.info("Creating a new tag", { hunt: huntId, name });
+    return Tags.insertAsync({ hunt: huntId, name });
+  });
 
   // When creating a `group:*` tag, also ensure a matching `meta-for:` tag exists.
   if (name.startsWith("group:")) {

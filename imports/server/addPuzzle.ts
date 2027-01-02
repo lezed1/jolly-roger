@@ -9,6 +9,7 @@ import GlobalHooks from "./GlobalHooks";
 import { ensureDocument } from "./gdrive";
 import getOrCreateTagByName from "./getOrCreateTagByName";
 import GoogleClient from "./googleClientRefresher";
+import stopwatch from "./stopwatch";
 import withLock from "./withLock";
 
 async function checkForDuplicatePuzzle(huntId: string, url: string) {
@@ -29,13 +30,17 @@ async function createDocumentAndInsertPuzzle(
   url: string | undefined,
   docType: GdriveMimeTypesType,
   completedWithNoAnswer: boolean | undefined,
+  timer: ReturnType<typeof stopwatch>,
 ): Promise<string> {
+  timer.lap("lockMs");
   // Look up each tag by name and map them to tag IDs.
   const tagIds = await Promise.all(
     tags.map((tagName) => {
       return getOrCreateTagByName(huntId, tagName);
     }),
   );
+
+  timer.lap("tagsMs");
 
   const fullPuzzle = {
     hunt: huntId,
@@ -54,9 +59,11 @@ async function createDocumentAndInsertPuzzle(
   // manually above instead of letting Meteor do it)
   if (GoogleClient.ready() && !(await Flags.activeAsync("disable.google"))) {
     await ensureDocument(fullPuzzle, docType);
+    timer.lap("documentMs");
   }
 
   await Puzzles.insertAsync(fullPuzzle);
+  timer.lap("insertMs");
   return fullPuzzle._id;
 }
 
@@ -83,6 +90,8 @@ export default async function addPuzzle({
     throw new Meteor.Error(400, "Invalid puzzle URL");
   }
 
+  const timer = stopwatch();
+
   // Before we do any writes, try an opportunistic check for duplicates. If a
   // puzzle with this URL already exists, we can short-circuit without
   // creating tags or the Google Doc. We'll still need to repeat this check
@@ -106,6 +115,7 @@ export default async function addPuzzle({
       url,
       docType,
       completedWithNoAnswer,
+      timer,
     );
   } else {
     // With a lock, look for a puzzle with the same URL. If present, we reject the insertion
@@ -122,9 +132,16 @@ export default async function addPuzzle({
         url,
         docType,
         completedWithNoAnswer,
+        timer,
       );
     });
   }
+
+  Logger.info("Created a new puzzle", {
+    hunt: huntId,
+    puzzle: puzzleId,
+    ...timer.times(),
+  });
 
   // Run any puzzle-creation hooks, like creating a default document
   // attachment or announcing the puzzle to Slack.

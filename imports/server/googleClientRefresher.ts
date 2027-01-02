@@ -13,11 +13,23 @@ import type { script_v1 } from "@googleapis/script";
 import { script } from "@googleapis/script";
 import type { sheets_v4 } from "@googleapis/sheets";
 import { sheets } from "@googleapis/sheets";
+import Logger from "../Logger";
 import type { SettingType } from "../lib/models/Settings";
 import Settings from "../lib/models/Settings";
 
 const retryConfig = {
   httpMethodsToRetry: ["GET", "PUT", "HEAD", "OPTIONS", "DELETE", "POST"],
+  onRetryAttempt: (error: {
+    status?: number;
+    code?: string | number;
+    config?: { method?: string; url?: string | URL };
+  }) => {
+    Logger.warn("Retrying a Google request", {
+      method: error.config?.method,
+      url: error.config?.url?.toString().split("?")[0],
+      status: error.status ?? error.code,
+    });
+  },
 };
 
 class GoogleClientRefresher {

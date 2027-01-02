@@ -36,6 +36,8 @@ LIVE = "live"
 MAX_FAILED_CHECKS = 3
 # Stop creating after this many failures in a row
 MAX_FAILED_CREATES = 3
+# How many puzzles to add at the same time
+CONCURRENT_CREATES = 5
 # How long a create that we got no answer to might still go through
 PENDING_SECONDS = 600
 # How long to wait before trying again to tell Jolly Roger about live mode
@@ -390,28 +392,47 @@ class Engine:
             "items": [],
         }
         self.state["batches"].append(batch)
-        failures = 0
-        self._stop = False
-        try:
-            for number, puzzle in enumerate(puzzles, 1):
-                if self._stop:
-                    break
-                self.activity = f"Adding puzzle {number} of {len(puzzles)}"
-                item = {
+        for puzzle in puzzles:
+            batch["items"].append(
+                {
                     "key": puzzle["key"],
                     "title": puzzle["title"],
                     "tags": puzzle["tags"],
                     "id": None,
                     "status": "pending",
                 }
-                batch["items"].append(item)
-                # Saved before we ask, so that we can undo it whatever happens
-                try:
-                    await self._save()
-                except JollyRogerError as error:
-                    item["status"] = "failed"
-                    item["error"] = str(error)
-                    break
+            )
+        self._stop = False
+        try:
+            # Saved before we ask, so that we can undo it whatever happens
+            try:
+                await self._save()
+            except JollyRogerError as error:
+                for item in batch["items"]:
+                    item.update(status="failed", error=str(error))
+                return batch
+            await self._create_all(puzzles, batch["items"])
+            # The ones that we never asked for
+            batch["items"] = [i for i in batch["items"] if "asked" in i]
+            for item in batch["items"]:
+                del item["asked"]
+        finally:
+            self.activity = None
+            await self._try_to_save()
+        return batch
+
+    async def _create_all(self, puzzles: list[dict], items: list[dict]) -> None:
+        """Adds puzzles, a few at a time, since making their spreadsheets is slow."""
+        queue = list(zip(puzzles, items, strict=True))
+        done = failures = 0
+
+        async def worker():
+            nonlocal done, failures
+            while queue and not self._stop and failures < MAX_FAILED_CREATES:
+                puzzle, item = queue.pop(0)
+                item["asked"] = True
+                self.activity = f"Adding puzzles: {done} of {len(puzzles)} done"
+                started = time.monotonic()
                 try:
                     item["id"] = await self.jr.create_puzzle(
                         title=puzzle["title"], url=puzzle["link"], tags=puzzle["tags"]
@@ -423,16 +444,23 @@ class Engine:
                     if error.status == 409:
                         # Someone else added it since we looked. Not ours to undo.
                         item["status"] = "already there"
-                        continue
-                    if error.status is not None and error.status < 500:
-                        item["status"] = "failed"
-                    failures += 1
-                    if failures >= MAX_FAILED_CREATES:
-                        break
-        finally:
-            self.activity = None
-            await self._try_to_save()
-        return batch
+                    else:
+                        if error.status is not None and error.status < 500:
+                            item["status"] = "failed"
+                        failures += 1
+                done += 1
+                log.info(
+                    "Adding %s: %s after %.1f s",
+                    puzzle["key"],
+                    item["status"],
+                    time.monotonic() - started,
+                )
+
+        started = time.monotonic()
+        async with asyncio.TaskGroup() as group:
+            for _ in range(CONCURRENT_CREATES):
+                group.create_task(worker())
+        log.info("Added %d puzzles in %.1f s", done, time.monotonic() - started)
 
     async def _approve(self, plan: dict) -> None:
         """Remembers what someone has looked at, so that live mode won't ask."""
@@ -492,7 +520,7 @@ class Engine:
             self._report("live")
 
     async def pause(self) -> None:
-        # Takes effect right away: a batch stops after the puzzle it's adding
+        # Takes effect right away: a batch stops after the puzzles it's adding
         self._stop = True
         if self.mode == LIVE:
             self._report("off")

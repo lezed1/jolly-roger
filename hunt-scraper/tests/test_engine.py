@@ -212,6 +212,53 @@ async def test_stopping_a_batch(make_engine, jr, monkeypatch):
     assert engine.plan["new_count"] == 6
 
 
+async def test_adds_a_few_at_a_time(make_engine, site, jr, monkeypatch):
+    site.unlock_everything()
+    engine = make_engine()
+    await engine.refresh()
+    proposed = [
+        p["title"]
+        for r in engine.plan["rounds"]
+        for p in r["puzzles"]
+        if p["status"] == "new"
+    ]
+    create = jr.create_puzzle
+    now = most = 0
+
+    async def slow(**kwargs):
+        nonlocal now, most
+        now += 1
+        most = max(most, now)
+        await asyncio.sleep(0.01)
+        now -= 1
+        return await create(**kwargs)
+
+    monkeypatch.setattr(jr, "create_puzzle", slow)
+    await engine.accept(engine.plan["id"])
+    assert most == 5
+    items = engine.state["batches"][0]["items"]
+    assert [i["title"] for i in items] == proposed
+    assert {i["status"] for i in items} == {"created"}
+    assert all(jr.puzzles[i["id"]]["title"] == i["title"] for i in items)
+
+
+async def test_gives_up_after_a_few_failures(make_engine, site, jr, monkeypatch):
+    site.unlock_everything()
+    engine = make_engine()
+    await engine.refresh()
+
+    async def down(**_):
+        await asyncio.sleep(0)
+        raise JollyRogerError("down", 500)
+
+    monkeypatch.setattr(jr, "create_puzzle", down)
+    await engine.accept(engine.plan["id"])
+    items = engine.state["batches"][0]["items"]
+    # Not all 14: just the ones that were on the way by the third failure
+    assert len(items) == 7
+    assert all(set(i) >= {"key", "status"} and "asked" not in i for i in items)
+
+
 async def test_history_survives_a_restart(live, make_engine, jr):
     engine = make_engine()
     await engine.refresh()
@@ -287,7 +334,7 @@ async def test_undo_covers_what_was_added_before_saving_failed(
     monkeypatch.setattr(jr, "create_puzzle", create_then_break)
     site.add_scrapyard_puzzles("one", "two")
     await live.refresh()
-    assert len(jr.puzzles) == 8
+    assert len(jr.puzzles) == 9
     assert live.mode == "planning"
     assert live.pause_reasons == ["down"]
 
